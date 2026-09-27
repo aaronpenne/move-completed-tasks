@@ -26,7 +26,7 @@ It does two things:
 Check a task and it moves to the bottom of its group, subtasks and all. Subtasks stay with their parent; a nested checkbox never jumps out of its parent list.
 
 A "group" here means any unbroken run of checkboxes at the same indent level. Blank lines, headings, code fences, or non-checkbox content end a group. This matches what the plugin's settings UI calls a group.
- 
+
 ## Per-note opt-out
 
 Add `move-completed: false` to a note's frontmatter to disable all auto-move and bulk commands for that note:
@@ -50,6 +50,8 @@ Works with any theme that uses standard markdown checkboxes. Themes like Minimal
 [c] cons        [f] fire
 [k] key         [w] win
 [u] up          [d] down
+[/] in progress [>] forwarded
+[<] scheduled
 ```
 
 ## Related plugins

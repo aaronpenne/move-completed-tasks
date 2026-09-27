@@ -1,44 +1,47 @@
-import { Editor, Plugin } from "obsidian";
+import { Editor, Plugin, TFile, editorInfoField } from "obsidian";
 import { Decoration, DecorationSet, EditorView, ViewUpdate } from "@codemirror/view";
-import { Annotation, EditorSelection, StateEffect, StateField, Text } from "@codemirror/state";
+import { Annotation, ChangeSet, MapMode, StateEffect, StateField } from "@codemirror/state";
 import {
   MoveCompletedSettings,
   DEFAULT_SETTINGS,
   MoveCompletedSettingTab,
 } from "./settings";
-import { computeReorder, parseCheckbox, isCompleted, partitionGroups, collectCompleted } from "./reorder";
+import { computeReorder, partitionGroups, collectCompleted, buildMoveChanges, checkboxToggles } from "./reorder";
 
 interface EditorWithCm extends Editor {
   cm: EditorView;
 }
 
+interface PendingMove {
+  view: EditorView;
+  file: TFile | null;
+  pos: number; // start of the task's line, kept mapped through edits
+  timer: number;
+}
+
 const reorderAnnotation = Annotation.define<boolean>();
 const highlightEffect = StateEffect.define<number>();
-const clearHighlightEffect = StateEffect.define<null>();
 
 const highlightDeco = Decoration.line({ class: "move-completed-highlight" });
 
+// ponytail: the highlight clears on the next doc change rather than on a timer; the CSS flash
+// has already faded by then. If the line re-renders before that (scrolled away and back), it replays.
 const highlightField = StateField.define<DecorationSet>({
   create() {
     return Decoration.none;
   },
   update(decos, tr) {
     for (const e of tr.effects) {
-      if (e.is(clearHighlightEffect)) {
-        return Decoration.none;
-      }
-      if (e.is(highlightEffect)) {
-        return Decoration.set([highlightDeco.range(e.value)]);
-      }
+      if (e.is(highlightEffect)) return Decoration.set([highlightDeco.range(e.value)]);
     }
-    return decos;
+    return tr.docChanged ? Decoration.none : decos;
   },
   provide: (f) => EditorView.decorations.from(f),
 });
 
 export default class MoveCompletedPlugin extends Plugin {
   settings: MoveCompletedSettings = DEFAULT_SETTINGS;
-  private pendingTimers = new Map<number, ReturnType<typeof setTimeout>>();
+  private pending: PendingMove[] = [];
 
   async onload() {
     await this.loadSettings();
@@ -50,7 +53,7 @@ export default class MoveCompletedPlugin extends Plugin {
       name: "Move all completed tasks down (scoped)",
       editorCallback: (editor) => {
         const cmView = (editor as EditorWithCm).cm;
-        if (cmView) this.bulkMoveScoped(cmView);
+        if (cmView) this.rewrite(cmView, (lines) => partitionGroups(lines, this.settings));
       },
     });
 
@@ -59,16 +62,14 @@ export default class MoveCompletedPlugin extends Plugin {
       name: "Collect all completed tasks to end of document",
       editorCallback: (editor) => {
         const cmView = (editor as EditorWithCm).cm;
-        if (cmView) this.collectToEnd(cmView);
+        if (cmView) this.rewrite(cmView, (lines) => collectCompleted(lines, this.settings));
       },
     });
   }
 
   onunload() {
-    for (const timer of this.pendingTimers.values()) {
-      window.clearTimeout(timer);
-    }
-    this.pendingTimers.clear();
+    for (const p of this.pending) window.clearTimeout(p.timer);
+    this.pending = [];
   }
 
   async loadSettings() {
@@ -81,191 +82,84 @@ export default class MoveCompletedPlugin extends Plugin {
 
   private createEditorExtension() {
     return EditorView.updateListener.of((update: ViewUpdate) => {
-      if (!this.settings.enabled) return;
       if (!update.docChanged) return;
-      if (this.isNoteDisabled(update.view)) return;
+      const view = update.view;
 
       for (const tr of update.transactions) {
-        if (tr.annotation(reorderAnnotation)) continue;
+        this.mapPending(view, tr.changes);
+        if (!this.settings.enabled || tr.annotation(reorderAnnotation)) continue;
 
-        tr.changes.iterChanges((fromA, _toA, fromB) => {
-          const oldLine = update.startState.doc.lineAt(fromA);
-          const newLine = update.state.doc.lineAt(fromB);
-
-          const oldParsed = parseCheckbox(oldLine.text);
-          const newParsed = parseCheckbox(newLine.text);
-
-          if (!oldParsed || !newParsed) return;
-
-          const lineIndex = newLine.number - 1;
-
-          if (
-            oldParsed.status === " " &&
-            newParsed.status !== " " &&
-            !this.settings.excludedChars.includes(newParsed.status)
-          ) {
-            const view = update.view;
-            this.scheduleReorder(view, lineIndex);
-          } else if (
-            oldParsed.status !== " " &&
-            newParsed.status === " "
-          ) {
-            this.cancelPending(lineIndex);
-          }
-        });
+        const { done, undone } = checkboxToggles(tr, this.settings.excludedChars);
+        for (const pos of undone) this.cancel((p) => p.view === view && p.pos === pos);
+        for (const pos of done) this.schedule(view, pos);
       }
     });
   }
 
-  private scheduleReorder(view: EditorView, lineIndex: number) {
-    this.cancelPending(lineIndex);
+  /** Keep pending positions pointing at their task; drop any whose line start was deleted (including a file swap). */
+  private mapPending(view: EditorView, changes: ChangeSet) {
+    for (const p of this.pending) {
+      if (p.view !== view) continue;
+      const pos = changes.mapPos(p.pos, -1, MapMode.TrackAfter);
+      if (pos === null) this.cancel((q) => q === p);
+      else p.pos = pos;
+    }
+  }
+
+  private schedule(view: EditorView, pos: number) {
+    this.cancel((p) => p.view === view && p.pos === pos);
+    const p: PendingMove = { view, file: this.fileOf(view), pos, timer: 0 };
+    const run = () => {
+      if (!this.pending.includes(p)) return; // cancelled
+      this.pending = this.pending.filter((q) => q !== p);
+      this.dispatchReorder(p);
+    };
     const delay = this.settings.moveDelay * 1000;
-    if (delay <= 0) {
-      queueMicrotask(() => this.dispatchReorder(view, lineIndex));
-    } else {
-      const timer = window.setTimeout(() => {
-        this.pendingTimers.delete(lineIndex);
-        this.dispatchReorder(view, lineIndex);
-      }, delay);
-      this.pendingTimers.set(lineIndex, timer);
-    }
+    // Delay 0 runs in a microtask so the task never paints in place before moving.
+    if (delay > 0) p.timer = window.setTimeout(run, delay);
+    else queueMicrotask(run);
+    this.pending.push(p);
   }
 
-  private cancelPending(lineIndex: number) {
-    const timer = this.pendingTimers.get(lineIndex);
-    if (timer !== undefined) {
-      window.clearTimeout(timer);
-      this.pendingTimers.delete(lineIndex);
-    }
+  private cancel(match: (p: PendingMove) => boolean) {
+    for (const p of this.pending) if (match(p)) window.clearTimeout(p.timer);
+    this.pending = this.pending.filter((p) => !match(p));
   }
 
-  private getDocLines(view: EditorView): string[] {
-    const doc = view.state.doc;
-    const lines: string[] = [];
-    for (let i = 1; i <= doc.lines; i++) {
-      lines.push(doc.line(i).text);
-    }
-    return lines;
+  private fileOf(view: EditorView): TFile | null {
+    return view.state.field(editorInfoField, false)?.file ?? null;
   }
 
   private isNoteDisabled(view: EditorView): boolean {
-    const doc = view.state.doc;
-    if (doc.lines < 3) return false;
-    if (doc.line(1).text !== "---") return false;
-    for (let i = 2; i <= doc.lines; i++) {
-      const text = doc.line(i).text;
-      if (text === "---") return false;
-      if (/^move-completed:\s*false\s*$/.test(text)) return true;
-    }
-    return false;
+    const file = this.fileOf(view);
+    return !!file && this.app.metadataCache.getFileCache(file)?.frontmatter?.["move-completed"] === false;
   }
 
-  private dispatchReorder(view: EditorView, lineIndex: number) {
-    if (!this.settings.enabled) return;
-    if (this.isNoteDisabled(view)) return;
+  private dispatchReorder({ view, file, pos }: PendingMove) {
+    if (!this.settings.enabled || !view.dom.isConnected) return;
+    // Obsidian reuses the editor view when switching files without a mappable transaction
+    if (this.fileOf(view) !== file || this.isNoteDisabled(view)) return;
 
     const doc = view.state.doc;
-    const docLines = this.getDocLines(view);
+    const move = computeReorder(doc.toJSON(), doc.lineAt(pos).number - 1, this.settings);
+    if (!move) return;
 
-    const currentLine = docLines[lineIndex];
-    if (!currentLine) return;
-
-    const parsed = parseCheckbox(currentLine);
-    if (!parsed) return;
-    if (!isCompleted(parsed.status, this.settings.excludedChars)) return;
-
-    const result = computeReorder(docLines, lineIndex, this.settings);
-
-    if (!result) return;
-
-    // Surgical delete + insert so CodeMirror preserves scroll position.
-    // All offsets are in the ORIGINAL document; CodeMirror maps them.
-    const removeStartLine = doc.line(result.removeFrom + 1);
-    const removeEndLine = doc.line(result.removeTo + 1);
-    const removedText = doc.sliceString(removeStartLine.from, removeEndLine.to);
-    const blockLineCount = result.removeTo - result.removeFrom + 1;
-
-    // insertAt is the 0-based index of the line AFTER which we insert.
-    const insertAfterLine = doc.line(result.insertAt + 1);
-
-    let changes: {from: number; to: number; insert?: string}[];
-
-    if (result.removeFrom > result.insertAt) {
-      // Task moves UP: insert first (lower offset), then delete (higher offset).
-      // Changes must be sorted by position ascending for CodeMirror.
-      changes = [
-        { from: insertAfterLine.to, to: insertAfterLine.to, insert: "\n" + removedText },
-        { from: removeStartLine.from, to: Math.min(removeEndLine.to + 1, doc.length) },
-      ];
-    } else {
-      // Task moves DOWN: delete first (lower offset), then insert (higher offset).
-      const delTo = removeEndLine.to < doc.length ? removeEndLine.to + 1 : removeEndLine.to;
-      const delFrom = delTo === removeEndLine.to && removeStartLine.from > 0
-        ? removeStartLine.from - 1
-        : removeStartLine.from;
-      changes = [
-        { from: delFrom, to: delTo },
-        { from: insertAfterLine.to, to: insertAfterLine.to, insert: "\n" + removedText },
-      ];
-    }
-
-    // Compute highlight position in the final document.
-    const removed = docLines.splice(result.removeFrom, blockLineCount);
-    let adjustedInsertAt: number;
-    if (result.removeFrom <= result.insertAt) {
-      adjustedInsertAt = result.insertAt - blockLineCount;
-    } else {
-      adjustedInsertAt = result.insertAt;
-    }
-    docLines.splice(adjustedInsertAt + 1, 0, ...removed);
-    const finalText = docLines.join("\n");
-    const finalDoc = Text.of(finalText.split("\n"));
-    const highlightLine = finalDoc.line(adjustedInsertAt + 2);
-
-    const effects = this.settings.highlightMove
-      ? [highlightEffect.of(highlightLine.from)]
-      : [];
-
+    const { changes, movedLineStart } = buildMoveChanges(doc, move);
     view.dispatch({
       changes,
       annotations: [reorderAnnotation.of(true)],
-      effects,
+      effects: this.settings.highlightMove ? [highlightEffect.of(movedLineStart)] : [],
       scrollIntoView: false,
     });
-
-    if (this.settings.highlightMove) {
-      window.setTimeout(() => {
-        view.dispatch({ effects: [clearHighlightEffect.of(null)] });
-      }, 2000);
-    }
   }
 
-  private bulkMoveScoped(view: EditorView) {
-    const scrollTop = view.scrollDOM.scrollTop;
-    const doc = view.state.doc;
-    const lines = this.getDocLines(view);
+  private rewrite(view: EditorView, transform: (lines: string[]) => string[]) {
     if (this.isNoteDisabled(view)) return;
-    const result = partitionGroups(lines, this.settings);
-    const newText = result.join("\n");
+    const doc = view.state.doc;
+    const newText = transform(doc.toJSON()).join("\n");
     if (newText === doc.toString()) return;
 
-    view.dispatch({
-      changes: { from: 0, to: doc.length, insert: newText },
-      annotations: [reorderAnnotation.of(true)],
-      scrollIntoView: false,
-    });
-    view.scrollDOM.scrollTop = scrollTop;
-  }
-
-  private collectToEnd(view: EditorView) {
     const scrollTop = view.scrollDOM.scrollTop;
-    const doc = view.state.doc;
-    const lines = this.getDocLines(view);
-    if (this.isNoteDisabled(view)) return;
-    const result = collectCompleted(lines, this.settings);
-    const newText = result.join("\n");
-    if (newText === doc.toString()) return;
-
     view.dispatch({
       changes: { from: 0, to: doc.length, insert: newText },
       annotations: [reorderAnnotation.of(true)],

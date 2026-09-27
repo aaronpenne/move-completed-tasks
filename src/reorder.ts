@@ -1,3 +1,5 @@
+import { ChangeSet, Text, Transaction } from "@codemirror/state";
+
 export interface ReorderSettings {
   moveWithSubtasks: boolean;
   placement: 'bottom' | 'above-completed';
@@ -13,6 +15,9 @@ export interface MoveDescriptor {
   insertAt: number;
   lines: string[];
 }
+
+// Minimal theme decorators plus in-progress (/), forwarded (>) and scheduled (<).
+export const DEFAULT_EXCLUDED_CHARS = '?!*"lbiSIpcfkwud/<>';
 
 const CHECKBOX_RE = /^(\s*)([-*+]|\d+\.)\s+\[(.)\]\s/;
 const HEADING_RE = /^#{1,6}\s/;
@@ -31,6 +36,10 @@ export function getIndentLevel(indent: string): number {
     level += ch === "\t" ? 4 : 1;
   }
   return level;
+}
+
+function indentOf(line: string): number {
+  return getIndentLevel(line.match(/^\s*/)?.[0] ?? "");
 }
 
 export function isGroupBoundary(line: string): boolean {
@@ -57,30 +66,33 @@ export function isInsideFence(docLines: string[], lineIndex: number): boolean {
   return insideFence;
 }
 
+/** Number of leading lines that are YAML frontmatter (0 if none). */
+function frontmatterEnd(lines: string[]): number {
+  if (lines[0] !== "---") return 0;
+  const close = lines.indexOf("---", 1);
+  return close === -1 ? 0 : close + 1;
+}
+
+/** Last line of the block starting at `start`: the line plus following non-blank lines indented deeper than `indent`. */
+function blockEnd(lines: string[], start: number, indent: number): number {
+  let end = start;
+  while (end + 1 < lines.length && lines[end + 1].trim() !== "" && indentOf(lines[end + 1]) > indent) end++;
+  return end;
+}
+
 export function hasOpenParent(docLines: string[], lineIndex: number, excludedChars: string): boolean {
   const lineParsed = parseCheckbox(docLines[lineIndex]);
   if (!lineParsed) return false;
   const lineIndent = getIndentLevel(lineParsed.indent);
-  if (lineIndent === 0) return false;
 
   for (let i = lineIndex - 1; i >= 0; i--) {
     const line = docLines[i];
+    if (isGroupBoundary(line)) return false;
+    if (indentOf(line) >= lineIndent) continue;
     const p = parseCheckbox(line);
-    if (!p) {
-      if (line.trim() === "" || isGroupBoundary(line)) return false;
-      continue;
-    }
-    const parentIndent = getIndentLevel(p.indent);
-    if (parentIndent < lineIndent) {
-      return !isCompleted(p.status, excludedChars);
-    }
+    return p !== null && !isCompleted(p.status, excludedChars);
   }
   return false;
-}
-
-interface MovedBlock {
-  from: number;
-  lines: string[];
 }
 
 interface SiblingEntry {
@@ -88,108 +100,43 @@ interface SiblingEntry {
   blockEnd: number;
 }
 
-function buildMovedBlock(
-  docLines: string[],
-  startIndex: number,
-  targetIndentLevel: number,
-  settings: ReorderSettings
-): MovedBlock {
-  const lines = [docLines[startIndex]];
-
-  if (settings.moveWithSubtasks) {
-    for (let i = startIndex + 1; i < docLines.length; i++) {
-      const l = docLines[i];
-      if (l.trim() === "") break;
-      const lineIndent = getIndentLevel(l.match(/^(\s*)/)?.[1] ?? "");
-      if (lineIndent <= targetIndentLevel) break;
-      lines.push(l);
-    }
-  }
-
-  return { from: startIndex, lines };
-}
-
 function findSiblingGroup(
   docLines: string[],
   startIndex: number,
-  targetIndentLevel: number,
-  settings: ReorderSettings
+  startEnd: number,
+  targetIndentLevel: number
 ): SiblingEntry[] {
-  const siblings: SiblingEntry[] = [];
+  const siblings: SiblingEntry[] = [{ lineIndex: startIndex, blockEnd: startEnd }];
 
-  const completedBlock = buildMovedBlock(docLines, startIndex, targetIndentLevel, settings);
-  const completedBlockEnd = startIndex + completedBlock.lines.length - 1;
-  siblings.push({ lineIndex: startIndex, blockEnd: completedBlockEnd });
-
-  // Scan upward
-  let i = startIndex - 1;
-  while (i >= 0) {
+  // Returns true if line i is a sibling checkbox, false if it ends the group, null if it is a deeper line to skip.
+  const classify = (i: number): boolean | null => {
     const l = docLines[i];
-    if (isGroupBoundary(l)) break;
+    if (isGroupBoundary(l)) return false;
+    const indent = indentOf(l);
+    if (indent > targetIndentLevel) return null;
+    return indent === targetIndentLevel && parseCheckbox(l) !== null;
+  };
 
-    const p = parseCheckbox(l);
-    if (p && getIndentLevel(p.indent) === targetIndentLevel) {
-      let subEnd = i;
-      for (let j = i + 1; j < startIndex; j++) {
-        const subLine = docLines[j];
-        if (subLine.trim() === "") break;
-        const subIndent = getIndentLevel(subLine.match(/^(\s*)/)?.[1] ?? "");
-        if (subIndent <= targetIndentLevel) break;
-        subEnd = j;
-      }
-      siblings.unshift({ lineIndex: i, blockEnd: subEnd });
-      i--;
-    } else if (p && getIndentLevel(p.indent) > targetIndentLevel) {
-      i--;
-    } else if (!p) {
-      const lineIndent = getIndentLevel(l.match(/^(\s*)/)?.[1] ?? "");
-      if (lineIndent <= targetIndentLevel) break;
-      i--;
-    } else {
-      break;
-    }
+  for (let i = startIndex - 1; i >= 0; i--) {
+    const c = classify(i);
+    if (c === false) break;
+    if (c) siblings.unshift({ lineIndex: i, blockEnd: blockEnd(docLines, i, targetIndentLevel) });
   }
 
-  // Scan downward (past the completed task's block)
-  i = completedBlockEnd + 1;
-  while (i < docLines.length) {
-    const l = docLines[i];
-    if (isGroupBoundary(l)) break;
-
-    const p = parseCheckbox(l);
-    if (p && getIndentLevel(p.indent) === targetIndentLevel) {
-      let subEnd = i;
-      for (let j = i + 1; j < docLines.length; j++) {
-        const subLine = docLines[j];
-        if (subLine.trim() === "") break;
-        const subIndent = getIndentLevel(subLine.match(/^(\s*)/)?.[1] ?? "");
-        if (subIndent <= targetIndentLevel) break;
-        subEnd = j;
-      }
-      siblings.push({ lineIndex: i, blockEnd: subEnd });
-      i = subEnd + 1;
-    } else if (p && getIndentLevel(p.indent) > targetIndentLevel) {
-      i++;
-    } else if (!p) {
-      const lineIndent = getIndentLevel(l.match(/^(\s*)/)?.[1] ?? "");
-      if (lineIndent <= targetIndentLevel) break;
-      i++;
-    } else {
-      break;
+  for (let i = startEnd + 1; i < docLines.length; i++) {
+    const c = classify(i);
+    if (c === false) break;
+    if (c) {
+      const end = blockEnd(docLines, i, targetIndentLevel);
+      siblings.push({ lineIndex: i, blockEnd: end });
+      i = end;
     }
   }
 
   return siblings;
 }
 
-function computeInsertionPoint(
-  docLines: string[],
-  group: SiblingEntry[],
-  _targetIndentLevel: number,
-  settings: ReorderSettings
-): number {
-  if (group.length === 0) return -1;
-
+function computeInsertionPoint(docLines: string[], group: SiblingEntry[], settings: ReorderSettings): number {
   if (settings.placement === "bottom") {
     return group[group.length - 1].blockEnd;
   }
@@ -197,9 +144,7 @@ function computeInsertionPoint(
   // "above-completed": walk backward from group end past completed siblings
   let insertIdx = group.length - 1;
   while (insertIdx > 0) {
-    const sibling = group[insertIdx];
-    const siblingLine = docLines[sibling.lineIndex];
-    const p = parseCheckbox(siblingLine);
+    const p = parseCheckbox(docLines[group[insertIdx].lineIndex]);
     if (p && isCompleted(p.status, settings.excludedChars)) {
       insertIdx--;
     } else {
@@ -211,82 +156,39 @@ function computeInsertionPoint(
 }
 
 export function partitionGroups(lines: string[], settings: ReorderSettings): string[] {
-  const output: string[] = [];
-  let i = 0;
+  let i = frontmatterEnd(lines);
+  const output = lines.slice(0, i);
+  let inFence = false;
 
   while (i < lines.length) {
-    const parsed = parseCheckbox(lines[i]);
+    if (FENCE_RE.test(lines[i])) inFence = !inFence;
+    const parsed = inFence ? null : parseCheckbox(lines[i]);
     if (!parsed) {
       output.push(lines[i]);
       i++;
       continue;
     }
 
-    const groupIndent = parsed.indent.length;
+    const groupIndent = getIndentLevel(parsed.indent);
     const incomplete: string[][] = [];
     const completed: string[][] = [];
 
     while (i < lines.length) {
       const p = parseCheckbox(lines[i]);
-
-      if (!p) {
-        const lineIndent = (lines[i].match(/^(\s*)/)?.[1] ?? "").length;
-        if (lineIndent > groupIndent) {
-          const lastBlock =
-            (incomplete.length > 0 ? incomplete[incomplete.length - 1] : null) ||
-            (completed.length > 0 ? completed[completed.length - 1] : null);
-          if (lastBlock) lastBlock.push(lines[i]);
-          else output.push(lines[i]);
-          i++;
-          continue;
-        }
-        break;
-      }
-
-      if (p.indent.length < groupIndent) {
-        break;
-      }
-
-      if (p.indent.length > groupIndent) {
-        const lastBlock =
-          (incomplete.length > 0 ? incomplete[incomplete.length - 1] : null) ||
-          (completed.length > 0 ? completed[completed.length - 1] : null);
-        if (lastBlock) lastBlock.push(lines[i]);
-        else incomplete.push([lines[i]]);
-        i++;
-        continue;
-      }
-
-      const block = [lines[i]];
-      const isComp = isCompleted(p.status, settings.excludedChars);
-      i++;
-
-      while (i < lines.length) {
-        if (lines[i].trim() === "") break;
-        const subIndent = (lines[i].match(/^(\s*)/)?.[1] ?? "").length;
-        if (subIndent <= groupIndent) break;
-        block.push(lines[i]);
-        i++;
-      }
-
-      if (isComp) {
-        completed.push(block);
-      } else {
-        incomplete.push(block);
-      }
+      if (!p || getIndentLevel(p.indent) !== groupIndent) break;
+      const end = blockEnd(lines, i, groupIndent);
+      (isCompleted(p.status, settings.excludedChars) ? completed : incomplete).push(lines.slice(i, end + 1));
+      i = end + 1;
     }
 
     const emit = (blocks: string[][], parentCompleted: boolean) => {
       for (const block of blocks) {
         output.push(block[0]);
-        if (block.length > 1) {
-          const subtaskLines = block.slice(1);
-          if (settings.skipSubtasksWithOpenParent && !parentCompleted) {
-            output.push(...subtaskLines);
-          } else {
-            const partitioned = partitionGroups(subtaskLines, settings);
-            output.push(...partitioned);
-          }
+        const subtaskLines = block.slice(1);
+        if (settings.skipSubtasksWithOpenParent && !parentCompleted) {
+          output.push(...subtaskLines);
+        } else {
+          output.push(...partitionGroups(subtaskLines, settings));
         }
       }
     };
@@ -299,77 +201,86 @@ export function partitionGroups(lines: string[], settings: ReorderSettings): str
 }
 
 export function collectCompleted(lines: string[], settings: ReorderSettings): string[] {
-  const remaining: string[] = [];
+  const completedHeading = `## ${settings.completedHeading}`;
+  let i = frontmatterEnd(lines);
+  const remaining = lines.slice(0, i);
+  const flat: string[] = [];
+  // Bumped source heading -> collected task lines (Map keeps first-seen order)
+  const sections = new Map<string, string[]>();
+  // Body of an existing Completed section, and where it sits in `remaining`
+  let section: string[] | null = null;
+  let sectionAt = -1;
   let currentHeading: string | null = null;
+  let inFence = false;
 
-  // When section-aware, group collected tasks by their source heading
-  const sectionMap = new Map<string, string[]>();
-  const sectionOrder: string[] = [];
-  const flatCollected: string[] = [];
+  for (; i < lines.length; i++) {
+    const line = lines[i];
+    if (FENCE_RE.test(line)) inFence = !inFence;
 
-  for (let i = 0; i < lines.length; i++) {
-    const headingMatch = lines[i].match(/^(#{1,6})\s+(.*)/);
-    if (headingMatch) {
-      currentHeading = lines[i];
+    if (!inFence && line === completedHeading && section === null) {
+      // The existing section runs to the next H1/H2 heading
+      let end = i + 1;
+      while (end < lines.length && !/^#{1,2}\s/.test(lines[end])) end++;
+      section = lines.slice(i + 1, end);
+      sectionAt = remaining.length;
+      i = end - 1;
+      continue;
     }
 
-    const parsed = parseCheckbox(lines[i]);
-    if (parsed && isCompleted(parsed.status, settings.excludedChars) &&
-        !(settings.skipSubtasksWithOpenParent && hasOpenParent(lines, i, settings.excludedChars))) {
-      const taskLines: string[] = [lines[i]];
-      if (settings.moveWithSubtasks) {
-        const baseLevel = parsed.indent.length;
-        let j = i + 1;
-        while (j < lines.length) {
-          const lineIndent = lines[j].match(/^(\s*)/)?.[1] ?? "";
-          if (lineIndent.length <= baseLevel && lines[j].trim() !== "") break;
-          if (lines[j].trim() === "") break;
-          taskLines.push(lines[j]);
-          j++;
-        }
-        i = j - 1;
-      }
+    if (!inFence && HEADING_RE.test(line)) currentHeading = line;
 
-      if (settings.sectionAwareCollection && currentHeading) {
-        const key = currentHeading;
-        if (!sectionMap.has(key)) {
-          sectionMap.set(key, []);
-          sectionOrder.push(key);
-        }
-        sectionMap.get(key)!.push(...taskLines);
-      } else {
-        flatCollected.push(...taskLines);
-      }
+    const parsed = inFence ? null : parseCheckbox(line);
+    if (!parsed || !isCompleted(parsed.status, settings.excludedChars) ||
+        (settings.skipSubtasksWithOpenParent && hasOpenParent(lines, i, settings.excludedChars))) {
+      remaining.push(line);
+      continue;
+    }
+
+    const end = settings.moveWithSubtasks ? blockEnd(lines, i, getIndentLevel(parsed.indent)) : i;
+    const block = lines.slice(i, end + 1).map((l) => (l.startsWith(parsed.indent) ? l.slice(parsed.indent.length) : l));
+    i = end;
+
+    if (settings.sectionAwareCollection && currentHeading) {
+      // Bump one level, but never above H3 so it stays nested inside the H2 Completed section
+      const [, hashes, text] = currentHeading.match(/^(#+)\s+(.*)/) ?? [];
+      const key = `${"#".repeat(Math.min(6, Math.max(3, hashes.length + 1)))} ${text}`;
+      sections.set(key, [...(sections.get(key) ?? []), ...block]);
     } else {
-      remaining.push(lines[i]);
+      flat.push(...block);
     }
   }
 
-  const hasCollected = flatCollected.length > 0 || sectionMap.size > 0;
-  if (!hasCollected) return lines;
+  if (flat.length === 0 && sections.size === 0) return lines;
 
-  while (remaining.length > 0 && remaining[remaining.length - 1].trim() === "") {
-    remaining.pop();
+  const body = section ?? [];
+  while (body.length > 0 && body[body.length - 1].trim() === "") body.pop();
+  if (body.length === 0 || body[0].trim() !== "") body.unshift("");
+
+  // End of the run starting at `from`: stops before the next heading and any blank lines preceding it
+  const runEnd = (from: number) => {
+    let end = from;
+    while (end < body.length && !HEADING_RE.test(body[end])) end++;
+    while (end > from && body[end - 1].trim() === "") end--;
+    return end;
+  };
+
+  body.splice(runEnd(1), 0, ...flat);
+  for (const [heading, tasks] of sections) {
+    const at = body.indexOf(heading);
+    if (at === -1) body.push(heading, ...tasks);
+    else body.splice(runEnd(at + 1), 0, ...tasks);
   }
 
-  const result = [...remaining, "", `## ${settings.completedHeading}`, ""];
-
-  if (settings.sectionAwareCollection && sectionMap.size > 0) {
-    // Emit flat (unsectioned) tasks first
-    result.push(...flatCollected);
-    // Then emit each section with its heading bumped one level
-    for (const heading of sectionOrder) {
-      const match = heading.match(/^(#{1,6})\s+(.*)/);
-      if (match) {
-        const hashes = match[1].length < 6 ? "#".repeat(match[1].length + 1) : match[1];
-        result.push(`${hashes} ${match[2]}`);
-      }
-      result.push(...sectionMap.get(heading)!);
-    }
+  let result: string[];
+  if (sectionAt === -1) {
+    while (remaining.length > 0 && remaining[remaining.length - 1].trim() === "") remaining.pop();
+    result = [...remaining, "", completedHeading, ...body];
   } else {
-    result.push(...flatCollected);
+    const after = remaining.slice(sectionAt);
+    result = [...remaining.slice(0, sectionAt), completedHeading, ...body, ...(after.length > 0 ? ["", ...after] : [])];
   }
 
+  if (lines[lines.length - 1] === "" && result[result.length - 1] !== "") result.push("");
   return result;
 }
 
@@ -389,20 +300,48 @@ export function computeReorder(
   if (settings.skipSubtasksWithOpenParent && hasOpenParent(docLines, completedLineIndex, settings.excludedChars)) return null;
 
   const targetIndentLevel = getIndentLevel(parsed.indent);
-
-  const movedBlock = buildMovedBlock(docLines, completedLineIndex, targetIndentLevel, settings);
-  const group = findSiblingGroup(docLines, completedLineIndex, targetIndentLevel, settings);
-  const insertAt = computeInsertionPoint(docLines, group, targetIndentLevel, settings);
-
-  const movedBlockEnd = movedBlock.from + movedBlock.lines.length - 1;
-  if (insertAt === movedBlockEnd) return null;
-  if (insertAt === movedBlock.from - 1) return null;
+  const movedEnd = settings.moveWithSubtasks ? blockEnd(docLines, completedLineIndex, targetIndentLevel) : completedLineIndex;
+  const group = findSiblingGroup(docLines, completedLineIndex, movedEnd, targetIndentLevel);
   if (group.length <= 1) return null;
 
+  const insertAt = computeInsertionPoint(docLines, group, settings);
+  if (insertAt === movedEnd || insertAt === completedLineIndex - 1) return null;
+
   return {
-    removeFrom: movedBlock.from,
-    removeTo: movedBlock.from + movedBlock.lines.length - 1,
+    removeFrom: completedLineIndex,
+    removeTo: movedEnd,
     insertAt,
-    lines: movedBlock.lines,
+    lines: docLines.slice(completedLineIndex, movedEnd + 1),
   };
+}
+
+/** CodeMirror changes that perform `move` on `doc`, plus where the moved block starts in the new doc. */
+export function buildMoveChanges(doc: Text, move: MoveDescriptor): { changes: ChangeSet; movedLineStart: number } {
+  const start = doc.line(move.removeFrom + 1);
+  const end = doc.line(move.removeTo + 1);
+  const anchor = doc.line(move.insertAt + 1).to;
+  // Delete the block with one adjacent newline: the trailing one, or the leading one when the block ends the doc.
+  const del = end.to < doc.length ? { from: start.from, to: end.to + 1 } : { from: start.from - 1, to: end.to };
+  const changes = ChangeSet.of([del, { from: anchor, insert: "\n" + doc.sliceString(start.from, end.to) }], doc.length);
+  return { changes, movedLineStart: changes.mapPos(anchor, -1) + 1 };
+}
+
+/** Line-start positions (in the new doc) of checkboxes this transaction completed or un-completed. Undo/redo is ignored. */
+export function checkboxToggles(tr: Transaction, excludedChars: string): { done: number[]; undone: number[] } {
+  const done: number[] = [];
+  const undone: number[] = [];
+  if (tr.isUserEvent("undo") || tr.isUserEvent("redo")) return { done, undone };
+
+  tr.changes.iterChanges((fromA, _toA, fromB) => {
+    const oldParsed = parseCheckbox(tr.startState.doc.lineAt(fromA).text);
+    const newLine = tr.state.doc.lineAt(fromB);
+    const newParsed = parseCheckbox(newLine.text);
+    if (!oldParsed || !newParsed) return;
+
+    const was = isCompleted(oldParsed.status, excludedChars);
+    const now = isCompleted(newParsed.status, excludedChars);
+    if (!was && now) done.push(newLine.from);
+    else if (was && !now) undone.push(newLine.from);
+  });
+  return { done, undone };
 }

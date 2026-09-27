@@ -7,7 +7,11 @@ import {
   getIndentLevel,
   isGroupBoundary,
   hasOpenParent,
+  buildMoveChanges,
+  checkboxToggles,
+  DEFAULT_EXCLUDED_CHARS,
 } from "./reorder";
+import { EditorState } from "@codemirror/state";
 
 const DEFAULT_TEST_SETTINGS: ReorderSettings = {
   moveWithSubtasks: true,
@@ -706,6 +710,7 @@ describe("collectCompleted", () => {
       "## Completed",
       "",
       "- [x] done",
+      "",
     ]);
   });
 
@@ -928,5 +933,103 @@ describe("sectionAwareCollection", () => {
       "",
       "- [x] done",
     ]);
+  });
+});
+
+describe("review regressions", () => {
+  const S = DEFAULT_TEST_SETTINGS;
+  const MINIMAL = { ...S, excludedChars: DEFAULT_EXCLUDED_CHARS };
+
+  it("treats [/] in-progress as not completed by default", () => {
+    expect(computeReorder(["- [/] a", "- [ ] b"], 0, MINIMAL)).toBeNull();
+  });
+
+  it("collectCompleted is idempotent", () => {
+    const once = collectCompleted(["- [ ] a", "- [x] b", ""], S);
+    expect(collectCompleted(once, S)).toEqual(once);
+  });
+
+  it("collectCompleted appends into an existing Completed section", () => {
+    const lines = ["- [ ] a", "- [x] c", "", "## Completed", "", "- [x] b", "", "## Later", "- [x] d"];
+    expect(collectCompleted(lines, S)).toEqual([
+      "- [ ] a", "", "## Completed", "", "- [x] b", "- [x] c", "- [x] d", "", "## Later",
+    ]);
+  });
+
+  it("section-aware collect is idempotent and never nests Completed", () => {
+    const SA = { ...S, sectionAwareCollection: true };
+    const once = collectCompleted(["# H", "- [ ] a", "- [x] b"], SA);
+    expect(once).toEqual(["# H", "- [ ] a", "", "## Completed", "", "### H", "- [x] b"]);
+    expect(collectCompleted(once, SA)).toEqual(once);
+    const more = collectCompleted([...once.slice(0, 2), "- [x] c", ...once.slice(2)], SA);
+    expect(more).toEqual(["# H", "- [ ] a", "", "## Completed", "", "### H", "- [x] b", "- [x] c"]);
+  });
+
+  it("bulk commands ignore code fences and frontmatter", () => {
+    const lines = ["---", "- [x] yaml", "- [ ] yaml", "---", "```", "- [x] code", "- [ ] code", "```", "- [ ] p"];
+    expect(collectCompleted(lines, S)).toEqual(lines);
+    expect(partitionGroups(lines, S)).toEqual(lines);
+  });
+
+  it("collectCompleted dedents collected subtasks", () => {
+    expect(collectCompleted(["- [ ] p", "    - [x] deep", "      - [ ] kid"], S)).toEqual([
+      "- [ ] p", "", "## Completed", "", "- [x] deep", "  - [ ] kid",
+    ]);
+  });
+
+  it("collectCompleted keeps the file's trailing newline", () => {
+    expect(collectCompleted(["- [x] a", "- [ ] b", ""], S)).toEqual(["- [ ] b", "", "## Completed", "", "- [x] a", ""]);
+  });
+
+  it("hasOpenParent stops at a plain-bullet parent", () => {
+    expect(hasOpenParent(["- [ ] other", "- project", "  - [x] sub"], 2, S.excludedChars)).toBe(false);
+  });
+
+  it("partitionGroups and computeReorder agree on tab = 4 spaces", () => {
+    const lines = ["- [ ] p", "\t- [x] c1", "    - [ ] c2"];
+    expect(computeReorder(lines, 1, S)).not.toBeNull();
+    expect(partitionGroups(lines, S)).toEqual(["- [ ] p", "    - [ ] c2", "\t- [x] c1"]);
+  });
+
+  it("partitionGroups treats whitespace-only lines as boundaries", () => {
+    const lines = ["- [x] a", "   ", "- [ ] b"];
+    expect(partitionGroups(lines, S)).toEqual(lines);
+  });
+});
+
+describe("buildMoveChanges", () => {
+  const apply = (doc: string, index: number, placement: ReorderSettings["placement"]) => {
+    const state = EditorState.create({ doc });
+    const r = computeReorder(state.doc.toJSON(), index, { ...DEFAULT_TEST_SETTINGS, placement });
+    if (!r) throw new Error("no move");
+    const { changes, movedLineStart } = buildMoveChanges(state.doc, r);
+    const next = state.update({ changes }).state.doc;
+    return { text: next.toString(), moved: next.lineAt(movedLineStart).text };
+  };
+
+  it("moves down", () => {
+    expect(apply("- [x] a\n- [ ] b\n- [ ] c", 0, "bottom")).toEqual({ text: "- [ ] b\n- [ ] c\n- [x] a", moved: "- [x] a" });
+  });
+
+  it("moves up from the last line without adding a trailing newline", () => {
+    expect(apply("- [ ] a\n- [x] c\n- [x] n", 2, "above-completed")).toEqual({
+      text: "- [ ] a\n- [x] n\n- [x] c", moved: "- [x] n",
+    });
+  });
+});
+
+describe("checkboxToggles", () => {
+  const ex = DEFAULT_EXCLUDED_CHARS;
+  const state = EditorState.create({ doc: "- [ ] a\n- [/] b\n- [x] c" });
+  const toggle = (at: number, ch: string, userEvent?: string) =>
+    checkboxToggles(state.update({ changes: { from: at, to: at + 1, insert: ch }, userEvent }), ex);
+
+  it("reports newly completed lines", () => expect(toggle(3, "x")).toEqual({ done: [0], undone: [] }));
+  it("treats in-progress to done as completion", () => expect(toggle(11, "x")).toEqual({ done: [8], undone: [] }));
+  it("ignores open to in-progress", () => expect(toggle(3, "/")).toEqual({ done: [], undone: [] }));
+  it("reports unchecking", () => expect(toggle(19, " ")).toEqual({ done: [], undone: [16] }));
+  it("ignores undo and redo", () => {
+    expect(toggle(3, "x", "undo")).toEqual({ done: [], undone: [] });
+    expect(toggle(3, "x", "redo")).toEqual({ done: [], undone: [] });
   });
 });

@@ -1,14 +1,9 @@
 import { App, PluginSettingTab, Setting } from "obsidian";
 import type MoveCompletedPlugin from "./main";
+import { DEFAULT_EXCLUDED_CHARS, ReorderSettings } from "./reorder";
 
-export interface MoveCompletedSettings {
+export interface MoveCompletedSettings extends ReorderSettings {
   enabled: boolean;
-  moveWithSubtasks: boolean;
-  placement: 'bottom' | 'above-completed';
-  excludedChars: string;
-  completedHeading: string;
-  skipSubtasksWithOpenParent: boolean;
-  sectionAwareCollection: boolean;
   highlightMove: boolean;
   moveDelay: number;
 }
@@ -17,13 +12,15 @@ export const DEFAULT_SETTINGS: MoveCompletedSettings = {
   enabled: true,
   moveWithSubtasks: true,
   placement: 'above-completed',
-  excludedChars: '?!*"lbiSIpcfkwud',
+  excludedChars: DEFAULT_EXCLUDED_CHARS,
   completedHeading: 'Completed',
   skipSubtasksWithOpenParent: false,
   sectionAwareCollection: false,
   highlightMove: true,
   moveDelay: 0,
 };
+
+type BooleanKey = { [K in keyof MoveCompletedSettings]: MoveCompletedSettings[K] extends boolean ? K : never }[keyof MoveCompletedSettings];
 
 export class MoveCompletedSettingTab extends PluginSettingTab {
   plugin: MoveCompletedPlugin;
@@ -33,45 +30,31 @@ export class MoveCompletedSettingTab extends PluginSettingTab {
     this.plugin = plugin;
   }
 
+  private toggle(name: string, desc: string, key: BooleanKey) {
+    new Setting(this.containerEl)
+      .setName(name)
+      .setDesc(desc)
+      .addToggle((toggle) =>
+        toggle
+          .setValue(this.plugin.settings[key])
+          .onChange(async (value) => {
+            this.plugin.settings[key] = value;
+            await this.plugin.saveSettings();
+          })
+      );
+  }
+
   display(): void {
     const { containerEl } = this;
     containerEl.empty();
 
-    new Setting(containerEl)
-      .setName("Enable auto-move")
-      .setDesc("Automatically move completed tasks to the bottom of their group")
-      .addToggle((toggle) =>
-        toggle
-          .setValue(this.plugin.settings.enabled)
-          .onChange(async (value) => {
-            this.plugin.settings.enabled = value;
-            await this.plugin.saveSettings();
-          })
-      );
-
-    new Setting(containerEl)
-      .setName("Move with subtasks")
-      .setDesc("Move the task and all its nested subtasks as a block")
-      .addToggle((toggle) =>
-        toggle
-          .setValue(this.plugin.settings.moveWithSubtasks)
-          .onChange(async (value) => {
-            this.plugin.settings.moveWithSubtasks = value;
-            await this.plugin.saveSettings();
-          })
-      );
-
-    new Setting(containerEl)
-      .setName("Skip subtasks with open parent")
-      .setDesc("Don't move a completed subtask if its parent task is still open")
-      .addToggle((toggle) =>
-        toggle
-          .setValue(this.plugin.settings.skipSubtasksWithOpenParent)
-          .onChange(async (value) => {
-            this.plugin.settings.skipSubtasksWithOpenParent = value;
-            await this.plugin.saveSettings();
-          })
-      );
+    this.toggle("Enable auto-move", "Automatically move completed tasks to the bottom of their group", "enabled");
+    this.toggle("Move with subtasks", "Move the task and all its nested subtasks as a block", "moveWithSubtasks");
+    this.toggle(
+      "Skip subtasks with open parent",
+      "Don't move a completed subtask if its parent task is still open",
+      "skipSubtasksWithOpenParent"
+    );
 
     new Setting(containerEl)
       .setName("Placement")
@@ -90,11 +73,11 @@ export class MoveCompletedSettingTab extends PluginSettingTab {
     new Setting(containerEl)
       .setName("Excluded characters")
       .setDesc(
-        "Checkbox characters that never trigger a move (Minimal theme decorators by default)"
+        "Checkbox characters that never trigger a move (Minimal theme decorators plus in-progress, forwarded and scheduled by default)"
       )
       .addText((text) =>
         text
-          .setPlaceholder('?!*"lbiSIpcfkwud')
+          .setPlaceholder(DEFAULT_EXCLUDED_CHARS)
           .setValue(this.plugin.settings.excludedChars)
           .onChange(async (value) => {
             this.plugin.settings.excludedChars = value;
@@ -117,29 +100,12 @@ export class MoveCompletedSettingTab extends PluginSettingTab {
           })
       );
 
-    new Setting(containerEl)
-      .setName("Section-aware collection")
-      .setDesc("When collecting completed tasks, group them under sub-headings that mirror the original document structure")
-      .addToggle((toggle) =>
-        toggle
-          .setValue(this.plugin.settings.sectionAwareCollection)
-          .onChange(async (value) => {
-            this.plugin.settings.sectionAwareCollection = value;
-            await this.plugin.saveSettings();
-          })
-      );
-
-    new Setting(containerEl)
-      .setName("Highlight moved task")
-      .setDesc("Briefly highlight the task at its new position")
-      .addToggle((toggle) =>
-        toggle
-          .setValue(this.plugin.settings.highlightMove)
-          .onChange(async (value) => {
-            this.plugin.settings.highlightMove = value;
-            await this.plugin.saveSettings();
-          })
-      );
+    this.toggle(
+      "Section-aware collection",
+      "When collecting completed tasks, group them under sub-headings that mirror the original document structure",
+      "sectionAwareCollection"
+    );
+    this.toggle("Highlight moved task", "Briefly highlight the task at its new position", "highlightMove");
 
     new Setting(containerEl)
       .setName("Move delay (seconds)")
