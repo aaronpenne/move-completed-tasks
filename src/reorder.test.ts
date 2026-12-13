@@ -1033,3 +1033,63 @@ describe("checkboxToggles", () => {
     expect(toggle(3, "x", "redo")).toEqual({ done: [], undone: [] });
   });
 });
+
+describe("polish regressions", () => {
+  const ex = DEFAULT_EXCLUDED_CHARS;
+  const run = (doc: string, spec: Parameters<EditorState["update"]>[0]) => {
+    const s = EditorState.create({ doc });
+    return checkboxToggles(s.update(spec), ex);
+  };
+
+  it("ignores Alt+Up line moves of a completed task", () => {
+    expect(run("- [ ] open\n- [x] done", { changes: [{ from: 0, to: 11 }, { from: 21, insert: "\n- [ ] open" }], userEvent: "move.line" }))
+      .toEqual({ done: [], undone: [] });
+  });
+
+  it("ignores deleting the line above a completed task", () => {
+    expect(run("- [ ] a\n- [x] b", { changes: { from: 0, to: 8 } })).toEqual({ done: [], undone: [] });
+  });
+
+  it("ignores pasting a completed task", () => {
+    expect(run("- [ ] a", { changes: { from: 7, insert: "\n- [x] pasted" } })).toEqual({ done: [], undone: [] });
+  });
+
+  it("detects Tasks recurring completion (line replaced by next + done copy)", () => {
+    const doc = "- [ ] a\n- [ ] r 🔁 every day";
+    const res = run(doc, { changes: { from: 8, to: doc.length, insert: "- [ ] r 🔁 every day\n- [x] r ✅ today" } });
+    expect(res.done).toHaveLength(1);
+  });
+
+  it("renumbers an ordered list on auto-move", () => {
+    const state = EditorState.create({ doc: "1. [x] a\n2. [ ] b\n3. [ ] c" });
+    const r = computeReorder(state.doc.toJSON(), 0, { ...DEFAULT_TEST_SETTINGS, placement: "bottom" });
+    if (!r) throw new Error("no move");
+    const next = state.update({ changes: buildMoveChanges(state.doc, r).changes }).state.doc.toString();
+    expect(next).toBe("1. [ ] b\n2. [ ] c\n3. [x] a");
+  });
+
+  it("renumbers when moving above existing completed tasks", () => {
+    const state = EditorState.create({ doc: "1. [x] a\n2. [ ] b\n3. [x] c\n   - sub\n4. [x] d" });
+    const r = computeReorder(state.doc.toJSON(), 0, { ...DEFAULT_TEST_SETTINGS, placement: "above-completed" });
+    if (!r) throw new Error("no move");
+    const next = state.update({ changes: buildMoveChanges(state.doc, r).changes }).state.doc.toString();
+    expect(next).toBe("1. [ ] b\n2. [x] a\n3. [x] c\n   - sub\n4. [x] d");
+  });
+
+  it("renumbers when the task moves up", () => {
+    const state = EditorState.create({ doc: "1. [ ] a\n2. [x] c\n3. [x] n" });
+    const r = computeReorder(state.doc.toJSON(), 2, { ...DEFAULT_TEST_SETTINGS, placement: "above-completed" });
+    if (!r) throw new Error("no move");
+    expect(state.update({ changes: buildMoveChanges(state.doc, r).changes }).state.doc.toString()).toBe("1. [ ] a\n2. [x] n\n3. [x] c");
+  });
+
+  it("leaves numbers alone in a list mixing bullets and numbers", () => {
+    const r = computeReorder(["1. [x] a", "- [ ] b"], 0, DEFAULT_TEST_SETTINGS);
+    expect(r?.renumber).toBeUndefined();
+  });
+
+  it("partitionGroups renumbers ordered lists", () => {
+    expect(partitionGroups(["1. [x] a", "2. [ ] b", "3. [x] c", "4. [ ] d"], DEFAULT_TEST_SETTINGS))
+      .toEqual(["1. [ ] b", "2. [ ] d", "3. [x] a", "4. [x] c"]);
+  });
+});

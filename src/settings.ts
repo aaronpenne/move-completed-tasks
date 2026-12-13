@@ -48,6 +48,7 @@ export class MoveCompletedSettingTab extends PluginSettingTab {
     const { containerEl } = this;
     containerEl.empty();
 
+    new Setting(containerEl).setName("Auto-move on check").setHeading();
     this.toggle("Enable auto-move", "Automatically move completed tasks to the bottom of their group", "enabled");
     this.toggle("Move with subtasks", "Move the task and all its nested subtasks as a block", "moveWithSubtasks");
     this.toggle(
@@ -85,26 +86,6 @@ export class MoveCompletedSettingTab extends PluginSettingTab {
           })
       );
 
-    new Setting(containerEl)
-      .setName("Completed heading")
-      .setDesc(
-        "Heading text used when collecting completed tasks to the end of the document"
-      )
-      .addText((text) =>
-        text
-          .setPlaceholder("Completed")
-          .setValue(this.plugin.settings.completedHeading)
-          .onChange(async (value) => {
-            this.plugin.settings.completedHeading = value || "Completed";
-            await this.plugin.saveSettings();
-          })
-      );
-
-    this.toggle(
-      "Section-aware collection",
-      "When collecting completed tasks, group them under sub-headings that mirror the original document structure",
-      "sectionAwareCollection"
-    );
     this.toggle("Highlight moved task", "Briefly highlight the task at its new position", "highlightMove");
 
     new Setting(containerEl)
@@ -116,10 +97,33 @@ export class MoveCompletedSettingTab extends PluginSettingTab {
         slider
           .setLimits(0, 10, 1)
           .setValue(this.plugin.settings.moveDelay)
+          .setDynamicTooltip()
           .onChange(async (value) => {
             this.plugin.settings.moveDelay = value;
             await this.plugin.saveSettings();
           })
       );
+
+    new Setting(containerEl).setName("Collect command").setHeading();
+    new Setting(containerEl)
+      .setName("Completed heading")
+      .setDesc(
+        "Heading text used when collecting completed tasks to the end of the document"
+      )
+      .addText((text) =>
+        text
+          .setPlaceholder("Completed")
+          .setValue(this.plugin.settings.completedHeading)
+          .onChange(async (value) => {
+            this.plugin.settings.completedHeading = value.replace(/^#+\s*/, "").trim() || "Completed";
+            await this.plugin.saveSettings();
+          })
+      );
+
+    this.toggle(
+      "Section-aware collection",
+      "When collecting completed tasks, group them under sub-headings that mirror the original document structure",
+      "sectionAwareCollection"
+    );
   }
 }

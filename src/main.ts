@@ -1,4 +1,4 @@
-import { Editor, Plugin, TFile, editorInfoField } from "obsidian";
+import { Editor, Notice, Plugin, TFile, editorInfoField } from "obsidian";
 import { Decoration, DecorationSet, EditorView, ViewUpdate } from "@codemirror/view";
 import { Annotation, ChangeSet, MapMode, StateEffect, StateField } from "@codemirror/state";
 import {
@@ -74,6 +74,8 @@ export default class MoveCompletedPlugin extends Plugin {
 
   async loadSettings() {
     this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData() as Partial<MoveCompletedSettings>);
+    // Saved settings froze the pre-0.4.2 default, which moved in-progress [/] tasks; upgrade it unless customized
+    if (this.settings.excludedChars === '?!*"lbiSIpcfkwud') this.settings.excludedChars = DEFAULT_SETTINGS.excludedChars;
   }
 
   async saveSettings() {
@@ -154,14 +156,28 @@ export default class MoveCompletedPlugin extends Plugin {
   }
 
   private rewrite(view: EditorView, transform: (lines: string[]) => string[]) {
-    if (this.isNoteDisabled(view)) return;
+    if (this.isNoteDisabled(view)) {
+      new Notice("Move Completed Tasks is turned off for this note.");
+      return;
+    }
     const doc = view.state.doc;
+    const oldText = doc.toString();
     const newText = transform(doc.toJSON()).join("\n");
-    if (newText === doc.toString()) return;
+    if (newText === oldText) {
+      new Notice("No completed tasks to move.");
+      return;
+    }
+
+    // Replace only the span that differs so the cursor, folds and scroll outside it are left alone
+    let from = 0;
+    while (from < oldText.length && oldText[from] === newText[from]) from++;
+    let oldEnd = oldText.length;
+    let newEnd = newText.length;
+    while (oldEnd > from && newEnd > from && oldText[oldEnd - 1] === newText[newEnd - 1]) { oldEnd--; newEnd--; }
 
     const scrollTop = view.scrollDOM.scrollTop;
     view.dispatch({
-      changes: { from: 0, to: doc.length, insert: newText },
+      changes: { from, to: oldEnd, insert: newText.slice(from, newEnd) },
       annotations: [reorderAnnotation.of(true)],
       scrollIntoView: false,
     });

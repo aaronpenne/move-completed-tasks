@@ -14,6 +14,8 @@ export interface MoveDescriptor {
   removeTo: number;
   insertAt: number;
   lines: string[];
+  /** Ordered-list siblings (original line index) whose number changes so the list stays sequential. */
+  renumber?: { line: number; num: string }[];
 }
 
 // Minimal theme decorators plus in-progress (/), forwarded (>) and scheduled (<).
@@ -23,6 +25,15 @@ const CHECKBOX_RE = /^(\s*)([-*+]|\d+\.)\s+\[(.)\]\s/;
 const HEADING_RE = /^#{1,6}\s/;
 const FENCE_RE = /^(\s*)(```|~~~)/;
 const BLOCKQUOTE_RE = /^(\s*>)/;
+const NUMBER_RE = /^(\s*)(\d+)\./;
+
+function listNumber(line: string): string | null {
+  return line.match(NUMBER_RE)?.[2] ?? null;
+}
+
+function withNumber(line: string, num: string): string {
+  return line.replace(NUMBER_RE, `$1${num}.`);
+}
 
 export function parseCheckbox(line: string): { indent: string; status: string } | null {
   const m = line.match(CHECKBOX_RE);
@@ -173,17 +184,23 @@ export function partitionGroups(lines: string[], settings: ReorderSettings): str
     const incomplete: string[][] = [];
     const completed: string[][] = [];
 
+    const nums: (string | null)[] = [];
     while (i < lines.length) {
       const p = parseCheckbox(lines[i]);
       if (!p || getIndentLevel(p.indent) !== groupIndent) break;
       const end = blockEnd(lines, i, groupIndent);
+      nums.push(listNumber(lines[i]));
       (isCompleted(p.status, settings.excludedChars) ? completed : incomplete).push(lines.slice(i, end + 1));
       i = end + 1;
     }
 
+    // Ordered lists keep their numbers by position, so the list still counts 1, 2, 3 after sorting
+    const ordered = nums.every((n) => n !== null);
+    let pos = 0;
     const emit = (blocks: string[][], parentCompleted: boolean) => {
       for (const block of blocks) {
-        output.push(block[0]);
+        const num = nums[pos++];
+        output.push(ordered && num !== null ? withNumber(block[0], num) : block[0]);
         const subtaskLines = block.slice(1);
         if (settings.skipSubtasksWithOpenParent && !parentCompleted) {
           output.push(...subtaskLines);
@@ -307,12 +324,24 @@ export function computeReorder(
   const insertAt = computeInsertionPoint(docLines, group, settings);
   if (insertAt === movedEnd || insertAt === completedLineIndex - 1) return null;
 
-  return {
-    removeFrom: completedLineIndex,
-    removeTo: movedEnd,
-    insertAt,
-    lines: docLines.slice(completedLineIndex, movedEnd + 1),
-  };
+  const lines = docLines.slice(completedLineIndex, movedEnd + 1);
+  const renumber: { line: number; num: string }[] = [];
+  const nums = group.map((g) => listNumber(docLines[g.lineIndex]));
+  if (nums.every((n) => n !== null)) {
+    // Reorder siblings as the move will, then hand out the original numbers by position
+    const from = group.findIndex((g) => g.lineIndex === completedLineIndex);
+    const to = group.findIndex((g) => g.blockEnd === insertAt);
+    const order = group.map((g) => g.lineIndex);
+    order.splice(to > from ? to : to + 1, 0, ...order.splice(from, 1));
+    order.forEach((line, k) => {
+      const num = nums[k] as string;
+      if (num === listNumber(docLines[line])) return;
+      if (line === completedLineIndex) lines[0] = withNumber(lines[0], num);
+      else renumber.push({ line, num });
+    });
+  }
+
+  return { removeFrom: completedLineIndex, removeTo: movedEnd, insertAt, lines, ...(renumber.length ? { renumber } : {}) };
 }
 
 /** CodeMirror changes that perform `move` on `doc`, plus where the moved block starts in the new doc. */
@@ -322,26 +351,50 @@ export function buildMoveChanges(doc: Text, move: MoveDescriptor): { changes: Ch
   const anchor = doc.line(move.insertAt + 1).to;
   // Delete the block with one adjacent newline: the trailing one, or the leading one when the block ends the doc.
   const del = end.to < doc.length ? { from: start.from, to: end.to + 1 } : { from: start.from - 1, to: end.to };
-  const changes = ChangeSet.of([del, { from: anchor, insert: "\n" + doc.sliceString(start.from, end.to) }], doc.length);
+  const renumber = (move.renumber ?? []).map(({ line, num }) => {
+    const l = doc.line(line + 1);
+    const m = l.text.match(NUMBER_RE) as RegExpMatchArray;
+    return { from: l.from + m[1].length, to: l.from + m[1].length + m[2].length, insert: num };
+  });
+  const changes = ChangeSet.of([del, { from: anchor, insert: "\n" + move.lines.join("\n") }, ...renumber], doc.length);
   return { changes, movedLineStart: changes.mapPos(anchor, -1) + 1 };
 }
 
-/** Line-start positions (in the new doc) of checkboxes this transaction completed or un-completed. Undo/redo is ignored. */
+/**
+ * Line-start positions (in the new doc) of checkboxes this transaction completed or un-completed.
+ * Undo/redo, line moves and line deletions are ignored: only edits that keep the line count are compared
+ * line by line, plus one Tasks-plugin case (a recurring task replaced by next occurrence + completed copy).
+ */
 export function checkboxToggles(tr: Transaction, excludedChars: string): { done: number[]; undone: number[] } {
   const done: number[] = [];
   const undone: number[] = [];
   if (tr.isUserEvent("undo") || tr.isUserEvent("redo")) return { done, undone };
+  const oldDoc = tr.startState.doc;
+  const newDoc = tr.state.doc;
+  const state = (text: string) => {
+    const p = parseCheckbox(text);
+    return p ? isCompleted(p.status, excludedChars) : null;
+  };
 
-  tr.changes.iterChanges((fromA, _toA, fromB) => {
-    const oldParsed = parseCheckbox(tr.startState.doc.lineAt(fromA).text);
-    const newLine = tr.state.doc.lineAt(fromB);
-    const newParsed = parseCheckbox(newLine.text);
-    if (!oldParsed || !newParsed) return;
+  tr.changes.iterChanges((fromA, toA, fromB, toB) => {
+    const a0 = oldDoc.lineAt(fromA).number;
+    const a1 = oldDoc.lineAt(toA).number;
+    const b0 = newDoc.lineAt(fromB).number;
+    const b1 = newDoc.lineAt(toB).number;
 
-    const was = isCompleted(oldParsed.status, excludedChars);
-    const now = isCompleted(newParsed.status, excludedChars);
-    if (!was && now) done.push(newLine.from);
-    else if (was && !now) undone.push(newLine.from);
+    if (a1 - a0 === b1 - b0) {
+      for (let k = 0; k <= a1 - a0; k++) {
+        const was = state(oldDoc.line(a0 + k).text);
+        const newLine = newDoc.line(b0 + k);
+        const now = state(newLine.text);
+        if (was === false && now === true) done.push(newLine.from);
+        else if (was === true && now === false) undone.push(newLine.from);
+      }
+    } else if (a0 === a1 && toA > fromA && state(oldDoc.line(a0).text) === false) {
+      const completed = [];
+      for (let n = b0; n <= b1; n++) if (state(newDoc.line(n).text) === true) completed.push(newDoc.line(n).from);
+      if (completed.length === 1) done.push(completed[0]);
+    }
   });
   return { done, undone };
 }
