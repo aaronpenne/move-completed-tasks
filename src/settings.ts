@@ -50,38 +50,23 @@ export class MoveCompletedSettingTab extends PluginSettingTab {
     const { containerEl } = this;
     containerEl.empty();
 
-    new Setting(containerEl).setName("Auto-move on check").setHeading();
-    this.toggle("Enable auto-move", "Automatically move tasks when you check them", "enabled");
+    new Setting(containerEl).setName("When you check a task").setHeading();
+    this.toggle("Move checked tasks", "Turn this off to stop all automatic moves.", "enabled");
 
-    new Setting(containerEl)
-      .setName("When a task is checked")
-      .setDesc("Move it to the bottom of its group, or into the Completed section (created at the end of the note if missing)")
-      .addDropdown((dropdown) =>
-        dropdown
-          .addOption("group", "Bottom of its group")
-          .addOption("completed-section", "Completed section")
-          .setValue(this.plugin.settings.autoMoveTarget)
-          .onChange(async (value: string) => {
-            this.plugin.settings.autoMoveTarget = value as 'group' | 'completed-section';
-            await this.plugin.saveSettings();
-            this.display(); // Placement only applies to group mode
-          })
-      );
-
-    this.toggle("Move with subtasks", "Move the task and all its nested subtasks as a block", "moveWithSubtasks");
+    this.toggle("Move with subtasks", "Subtasks move together with their parent task.", "moveWithSubtasks");
     this.toggle(
-      "Skip subtasks with open parent",
-      "Don't move a completed subtask if its parent task is still open",
+      "Leave subtasks in place",
+      "Don't move a checked subtask while its parent task is still open.",
       "skipSubtasksWithOpenParent"
     );
 
     if (this.plugin.settings.autoMoveTarget === "group") new Setting(containerEl)
-      .setName("Placement")
-      .setDesc("Where to place the newly completed task within its group")
+      .setName("Where it lands")
+      .setDesc("Where a checked task goes in its list.")
       .addDropdown((dropdown) =>
         dropdown
-          .addOption("bottom", "Bottom of group")
-          .addOption("above-completed", "Above existing completed tasks")
+          .addOption("bottom", "Bottom of the list")
+          .addOption("above-completed", "Above other checked tasks")
           .setValue(this.plugin.settings.placement)
           .onChange(async (value: string) => {
             this.plugin.settings.placement = value as 'bottom' | 'above-completed';
@@ -90,9 +75,9 @@ export class MoveCompletedSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName("Excluded characters")
+      .setName("Ignored checkbox marks")
       .setDesc(
-        "Checkbox characters that never trigger a move (Minimal theme decorators plus in-progress, forwarded and scheduled by default)"
+        "A task marked with one of these characters stays put. The defaults cover the Minimal theme icons and the [/] [>] [<] marks."
       )
       .addText((text) =>
         text
@@ -104,12 +89,12 @@ export class MoveCompletedSettingTab extends PluginSettingTab {
           })
       );
 
-    this.toggle("Highlight moved task", "Briefly highlight the task at its new position", "highlightMove");
+    this.toggle("Highlight moved task", "Flash the task after it moves so you can see where it went.", "highlightMove");
 
     new Setting(containerEl)
       .setName("Move delay (seconds)")
       .setDesc(
-        "Wait this many seconds before moving a completed task. Set to 0 for instant. Unchecking before the delay cancels the move."
+        "Seconds to wait before a checked task moves. Uncheck it during the wait to cancel. Set to 0 to move right away."
       )
       .addSlider((slider) =>
         slider
@@ -124,9 +109,21 @@ export class MoveCompletedSettingTab extends PluginSettingTab {
 
     new Setting(containerEl).setName("Completed section").setHeading();
     new Setting(containerEl)
+      .setName("Move to Completed section")
+      .setDesc("Send checked tasks to the Completed section instead of the bottom of their list. The section is added to the end of the note if it isn't there yet.")
+      .addToggle((toggle) =>
+        toggle
+          .setValue(this.plugin.settings.autoMoveTarget === "completed-section")
+          .onChange(async (value) => {
+            this.plugin.settings.autoMoveTarget = value ? "completed-section" : "group";
+            await this.plugin.saveSettings();
+            this.display(); // "Where it lands" only applies when tasks stay in their list
+          })
+      );
+    new Setting(containerEl)
       .setName("Completed heading")
       .setDesc(
-        "H2 heading that completed tasks are collected under, by the collect command and by auto-move in Completed section mode"
+        "Name of the heading that checked tasks move under. The collect command uses it too."
       )
       .addText((text) =>
         text
@@ -139,8 +136,8 @@ export class MoveCompletedSettingTab extends PluginSettingTab {
       );
 
     this.toggle(
-      "Section-aware collection",
-      "In the Completed section, group tasks under sub-headings that mirror the headings they came from",
+      "Keep original headings",
+      "Group tasks in the Completed section under the heading they came from.",
       "sectionAwareCollection"
     );
   }

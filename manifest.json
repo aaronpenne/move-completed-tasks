@@ -3,7 +3,7 @@
   "name": "Move Completed Tasks",
   "version": "0.4.4",
   "minAppVersion": "1.5.0",
-  "description": "Automatically move completed tasks to the bottom of their checkbox group.",
+  "description": "Move checked tasks to the bottom of their list or into a Completed section.",
   "author": "Aaron Penne",
   "authorUrl": "https://github.com/aaronpenne",
   "isDesktopOnly": false

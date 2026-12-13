@@ -10,8 +10,8 @@ Yet another [Obsidian](https://obsidian.md) plugin that moves completed tasks to
 
 It does two things:
 
-1. When you check a task, it drops to the bottom of its list automatically. A highlight flashes so you can see where it went. Ctrl+Z to undo.
-2. Two commands let you sort or collect completed tasks across the whole document, if you have a page that's already messy: **Move all completed tasks down (scoped)** and **Collect all completed tasks to end of document**. Both are bindable to hotkeys.
+1. When you check a task, it drops to the bottom of its list. A highlight flashes so you can see where it went. Ctrl+Z to undo.
+2. Two commands tidy a whole note that's already messy. **Move all completed tasks down (scoped)** sorts every list. **Collect all completed tasks to end of document** moves every checked task into the Completed section. Both can have hotkeys.
 
 ## Install
 
@@ -23,15 +23,17 @@ It does two things:
 
 ## How it works
 
-Check a task and it moves to the bottom of its group, subtasks and all. Subtasks stay with their parent; a nested checkbox never jumps out of its parent list.
+Check a task and it moves to the bottom of its list. Its subtasks go with it. A subtask only moves within its parent's list.
 
-A "group" here means any unbroken run of checkboxes at the same indent level. Blank lines, headings, code fences, or non-checkbox content end a group. This matches what the plugin's settings UI calls a group.
+A list is a run of checkboxes at the same indent. A blank line, heading, code block or plain text line ends it.
 
-Prefer a done pile? Set **When a task is checked** to **Completed section** and a checked task moves under a `## Completed` heading instead (created at the end of the note if missing; the heading text is the **Completed heading** setting). Tasks already in that section stay put, and unchecking one doesn't move it back.
+Want a done pile instead? Turn on **Move to Completed section**. Checked tasks then move under a `## Completed` heading, which is added to the end of the note if it isn't there yet. Change the name with **Completed heading**. Tasks already in that section stay put, and unchecking one doesn't move it back.
+
+If you mark tasks with icons like `[?]` or `[!]`, those tasks stay put. **Ignored checkbox marks** sets which characters count as icons.
 
 ## Per-note opt-out
 
-Add `move-completed: false` to a note's frontmatter to disable all auto-move and bulk commands for that note:
+Add `move-completed: false` to a note's frontmatter to turn off all moves and both commands for that note:
 
 ```yaml
 ---
@@ -41,7 +43,7 @@ move-completed: false
 
 ## Theme compatibility
 
-Works with any theme that uses standard markdown checkboxes. Themes like Minimal, AnuPpuccin, and ITS Theme add alternative checkbox states (`[?]` for question, `[!]` for important, etc.), and the excluded characters setting keeps those from being treated as completed. The default exclusion list covers all [Minimal theme](https://github.com/kepano/obsidian-minimal) decorators:
+Works with any theme that uses standard markdown checkboxes. Themes like Minimal, AnuPpuccin, and ITS Theme add alternative checkbox states (`[?]` for question, `[!]` for important, etc.), and the **Ignored checkbox marks** setting keeps those tasks from moving. The defaults cover all [Minimal theme](https://github.com/kepano/obsidian-minimal) icons plus three common status marks:
 
 ```
 [?] question    [!] important
