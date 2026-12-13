@@ -8,6 +8,7 @@ import {
   isGroupBoundary,
   hasOpenParent,
   buildMoveChanges,
+  buildCollectChanges,
   checkboxToggles,
   DEFAULT_EXCLUDED_CHARS,
 } from "./reorder";
@@ -1091,5 +1092,88 @@ describe("polish regressions", () => {
   it("partitionGroups renumbers ordered lists", () => {
     expect(partitionGroups(["1. [x] a", "2. [ ] b", "3. [x] c", "4. [ ] d"], DEFAULT_TEST_SETTINGS))
       .toEqual(["1. [ ] b", "2. [ ] d", "3. [x] a", "4. [x] c"]);
+  });
+});
+
+describe("buildCollectChanges", () => {
+  const SA = { ...DEFAULT_TEST_SETTINGS, sectionAwareCollection: true };
+  const run = (text: string, index: number, settings: ReorderSettings = DEFAULT_TEST_SETTINGS) => {
+    const doc = EditorState.create({ doc: text }).doc;
+    const r = buildCollectChanges(doc, index, settings);
+    if (!r) return null;
+    const next = r.changes.apply(doc);
+    const hunks: number[] = [];
+    r.changes.iterChangedRanges((fromA) => hunks.push(fromA));
+    // Must equal collectCompleted restricted to that task
+    expect(next.toString()).toBe(collectCompleted(doc.toJSON(), settings, index).join("\n"));
+    expect(next.lineAt(r.movedLineStart).text).toBe(doc.line(index + 1).text.trimStart());
+    return { text: next.toString(), moved: next.lineAt(r.movedLineStart).text, hunks: hunks.length };
+  };
+
+  it("moves the issue's snippet into an existing Completed section", () => {
+    const text = "## Section\n- [ ] pending\n- [x] done\n## Completed\n\n";
+    expect(run(text, 2)).toEqual({
+      text: "## Section\n- [ ] pending\n## Completed\n\n- [x] done\n", moved: "- [x] done", hunks: 2,
+    });
+    expect(run(text, 2, SA)).toMatchObject({
+      text: "## Section\n- [ ] pending\n## Completed\n\n### Section\n- [x] done\n", moved: "- [x] done",
+    });
+  });
+
+  it("creates the section when missing", () => {
+    expect(run("## Section\n- [ ] pending\n- [x] done", 2)).toMatchObject({
+      text: "## Section\n- [ ] pending\n\n## Completed\n\n- [x] done", moved: "- [x] done",
+    });
+    expect(run("## Section\n- [x] done\n- [ ] pending\n", 1, SA)?.text).toBe(
+      "## Section\n- [ ] pending\n\n## Completed\n\n### Section\n- [x] done\n"
+    );
+  });
+
+  it("handles the task as the last line with no section", () => {
+    expect(run("- [ ] a\n- [x] b", 1)).toMatchObject({ text: "- [ ] a\n\n## Completed\n\n- [x] b", moved: "- [x] b" });
+    expect(run("- [x] only", 0)?.text).toBe("\n## Completed\n\n- [x] only");
+  });
+
+  it("leaves text between the task and the section untouched", () => {
+    const r = run("- [x] a\n- [ ] b\n\nsome notes\nmore notes\n\n## Completed\n\n- [x] old\n\n## Later\nx", 0);
+    expect(r).toEqual({
+      text: "- [ ] b\n\nsome notes\nmore notes\n\n## Completed\n\n- [x] old\n- [x] a\n\n## Later\nx",
+      moved: "- [x] a",
+      hunks: 2,
+    });
+  });
+
+  it("only moves the requested task", () => {
+    expect(run("- [x] a\n- [x] b\n- [ ] c", 1)?.text).toBe("- [x] a\n- [ ] c\n\n## Completed\n\n- [x] b");
+  });
+
+  it("matches collectCompleted across fixtures", () => {
+    const fixtures = [
+      "# A\n- [ ] p\n    - [x] sub\n- [x] q\n  - [ ] kid\n\n# B\n- [x] r\n\n## Completed\n\n### A\n- [x] old",
+      "---\ntitle: t\n---\n1. [x] one\n2. [ ] two\n",
+      "- [x] a\n```\n- [x] fenced\n```\n## Completed  \n- [x] z\n## After\n",
+    ];
+    for (const text of fixtures) {
+      const lines = text.split("\n");
+      for (const s of [DEFAULT_TEST_SETTINGS, SA, { ...SA, moveWithSubtasks: false }]) {
+        lines.forEach((_, i) => run(text, i, s));
+      }
+    }
+  });
+
+  it("is a no-op inside Completed, in a fence, or under an open parent with skip on", () => {
+    expect(run("- [ ] a\n\n## Completed\n\n- [x] b", 4)).toBeNull();
+    expect(run("- [ ] a\n\n## Completed  \n\n- [x] b", 4)).toBeNull();
+    expect(run("```\n- [x] a\n```", 1)).toBeNull();
+    expect(run("- [ ] open\n  - [x] child", 1, { ...DEFAULT_TEST_SETTINGS, skipSubtasksWithOpenParent: true })).toBeNull();
+    expect(run("- [ ] open", 0)).toBeNull();
+  });
+
+  it("moves subtasks along only with moveWithSubtasks on", () => {
+    const text = "- [x] p\n  - [ ] kid\n- [ ] q";
+    expect(run(text, 0)?.text).toBe("- [ ] q\n\n## Completed\n\n- [x] p\n  - [ ] kid");
+    expect(run(text, 0, { ...DEFAULT_TEST_SETTINGS, moveWithSubtasks: false })?.text).toBe(
+      "  - [ ] kid\n- [ ] q\n\n## Completed\n\n- [x] p"
+    );
   });
 });

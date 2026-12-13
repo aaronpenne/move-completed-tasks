@@ -6,6 +6,7 @@ export interface MoveCompletedSettings extends ReorderSettings {
   enabled: boolean;
   highlightMove: boolean;
   moveDelay: number;
+  autoMoveTarget: 'group' | 'completed-section';
 }
 
 export const DEFAULT_SETTINGS: MoveCompletedSettings = {
@@ -18,6 +19,7 @@ export const DEFAULT_SETTINGS: MoveCompletedSettings = {
   sectionAwareCollection: false,
   highlightMove: true,
   moveDelay: 0,
+  autoMoveTarget: 'group',
 };
 
 type BooleanKey = { [K in keyof MoveCompletedSettings]: MoveCompletedSettings[K] extends boolean ? K : never }[keyof MoveCompletedSettings];
@@ -49,7 +51,23 @@ export class MoveCompletedSettingTab extends PluginSettingTab {
     containerEl.empty();
 
     new Setting(containerEl).setName("Auto-move on check").setHeading();
-    this.toggle("Enable auto-move", "Automatically move completed tasks to the bottom of their group", "enabled");
+    this.toggle("Enable auto-move", "Automatically move tasks when you check them", "enabled");
+
+    new Setting(containerEl)
+      .setName("When a task is checked")
+      .setDesc("Move it to the bottom of its group, or into the Completed section (created at the end of the note if missing)")
+      .addDropdown((dropdown) =>
+        dropdown
+          .addOption("group", "Bottom of its group")
+          .addOption("completed-section", "Completed section")
+          .setValue(this.plugin.settings.autoMoveTarget)
+          .onChange(async (value: string) => {
+            this.plugin.settings.autoMoveTarget = value as 'group' | 'completed-section';
+            await this.plugin.saveSettings();
+            this.display(); // Placement only applies to group mode
+          })
+      );
+
     this.toggle("Move with subtasks", "Move the task and all its nested subtasks as a block", "moveWithSubtasks");
     this.toggle(
       "Skip subtasks with open parent",
@@ -57,7 +75,7 @@ export class MoveCompletedSettingTab extends PluginSettingTab {
       "skipSubtasksWithOpenParent"
     );
 
-    new Setting(containerEl)
+    if (this.plugin.settings.autoMoveTarget === "group") new Setting(containerEl)
       .setName("Placement")
       .setDesc("Where to place the newly completed task within its group")
       .addDropdown((dropdown) =>
@@ -104,11 +122,11 @@ export class MoveCompletedSettingTab extends PluginSettingTab {
           })
       );
 
-    new Setting(containerEl).setName("Collect command").setHeading();
+    new Setting(containerEl).setName("Completed section").setHeading();
     new Setting(containerEl)
       .setName("Completed heading")
       .setDesc(
-        "Heading text used when collecting completed tasks to the end of the document"
+        "H2 heading that completed tasks are collected under, by the collect command and by auto-move in Completed section mode"
       )
       .addText((text) =>
         text
@@ -122,7 +140,7 @@ export class MoveCompletedSettingTab extends PluginSettingTab {
 
     this.toggle(
       "Section-aware collection",
-      "When collecting completed tasks, group them under sub-headings that mirror the original document structure",
+      "In the Completed section, group tasks under sub-headings that mirror the headings they came from",
       "sectionAwareCollection"
     );
   }

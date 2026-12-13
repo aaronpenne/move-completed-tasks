@@ -217,7 +217,13 @@ export function partitionGroups(lines: string[], settings: ReorderSettings): str
   return output;
 }
 
-export function collectCompleted(lines: string[], settings: ReorderSettings): string[] {
+/** Collect completed tasks under the Completed heading; with `only`, collect just the task block starting at that line. */
+export function collectCompleted(lines: string[], settings: ReorderSettings, only?: number): string[] {
+  return collect(lines, settings, only).result;
+}
+
+/** `movedAt` is where the `only` block's first line lands in `result` (-1 when nothing moved). */
+function collect(lines: string[], settings: ReorderSettings, only?: number): { result: string[]; movedAt: number } {
   const completedHeading = `## ${settings.completedHeading}`;
   let i = frontmatterEnd(lines);
   const remaining = lines.slice(0, i);
@@ -234,7 +240,7 @@ export function collectCompleted(lines: string[], settings: ReorderSettings): st
     const line = lines[i];
     if (FENCE_RE.test(line)) inFence = !inFence;
 
-    if (!inFence && line === completedHeading && section === null) {
+    if (!inFence && line.trimEnd() === completedHeading && section === null) {
       // The existing section runs to the next H1/H2 heading
       let end = i + 1;
       while (end < lines.length && !/^#{1,2}\s/.test(lines[end])) end++;
@@ -247,7 +253,7 @@ export function collectCompleted(lines: string[], settings: ReorderSettings): st
     if (!inFence && HEADING_RE.test(line)) currentHeading = line;
 
     const parsed = inFence ? null : parseCheckbox(line);
-    if (!parsed || !isCompleted(parsed.status, settings.excludedChars) ||
+    if (!parsed || (only !== undefined && i !== only) || !isCompleted(parsed.status, settings.excludedChars) ||
         (settings.skipSubtasksWithOpenParent && hasOpenParent(lines, i, settings.excludedChars))) {
       remaining.push(line);
       continue;
@@ -267,7 +273,7 @@ export function collectCompleted(lines: string[], settings: ReorderSettings): st
     }
   }
 
-  if (flat.length === 0 && sections.size === 0) return lines;
+  if (flat.length === 0 && sections.size === 0) return { result: lines, movedAt: -1 };
 
   const body = section ?? [];
   while (body.length > 0 && body[body.length - 1].trim() === "") body.pop();
@@ -281,24 +287,71 @@ export function collectCompleted(lines: string[], settings: ReorderSettings): st
     return end;
   };
 
-  body.splice(runEnd(1), 0, ...flat);
+  // Body index of the last inserted run; with `only` there is exactly one
+  let movedAt = runEnd(1);
+  body.splice(movedAt, 0, ...flat);
   for (const [heading, tasks] of sections) {
     const at = body.indexOf(heading);
-    if (at === -1) body.push(heading, ...tasks);
-    else body.splice(runEnd(at + 1), 0, ...tasks);
+    if (at === -1) {
+      movedAt = body.length + 1;
+      body.push(heading, ...tasks);
+    } else {
+      movedAt = runEnd(at + 1);
+      body.splice(movedAt, 0, ...tasks);
+    }
   }
 
   let result: string[];
+  let offset: number;
   if (sectionAt === -1) {
     while (remaining.length > 0 && remaining[remaining.length - 1].trim() === "") remaining.pop();
+    offset = remaining.length + 2;
     result = [...remaining, "", completedHeading, ...body];
   } else {
     const after = remaining.slice(sectionAt);
+    offset = sectionAt + 1;
     result = [...remaining.slice(0, sectionAt), completedHeading, ...body, ...(after.length > 0 ? ["", ...after] : [])];
   }
 
   if (lines[lines.length - 1] === "" && result[result.length - 1] !== "") result.push("");
-  return result;
+  return { result, movedAt: offset + movedAt };
+}
+
+/**
+ * CodeMirror changes that move the task block at `lineIndex` into the Completed section, as `collectCompleted`
+ * with `only` would. Two hunks (delete the block, insert at the section) so text in between is left untouched.
+ */
+export function buildCollectChanges(
+  doc: Text,
+  lineIndex: number,
+  settings: ReorderSettings
+): { changes: ChangeSet; movedLineStart: number } | null {
+  const lines = doc.toJSON();
+  const parsed = parseCheckbox(lines[lineIndex] ?? "");
+  if (!parsed) return null;
+  const { result, movedAt } = collect(lines, settings, lineIndex);
+  if (movedAt === -1) return null;
+
+  const endIdx = settings.moveWithSubtasks ? blockEnd(lines, lineIndex, getIndentLevel(parsed.indent)) : lineIndex;
+  const start = doc.line(lineIndex + 1);
+  const end = doc.line(endIdx + 1);
+  // Delete the block with one adjacent newline, as buildMoveChanges does (none if it is the whole doc)
+  const del = ChangeSet.of(
+    end.to < doc.length ? { from: start.from, to: end.to + 1 } : { from: Math.max(0, start.from - 1), to: end.to },
+    doc.length
+  );
+
+  // The rest of the edit is a single span around the Completed section
+  const oldText = del.apply(doc).toString();
+  const newText = result.join("\n");
+  let from = 0;
+  while (from < oldText.length && oldText[from] === newText[from]) from++;
+  let oldEnd = oldText.length;
+  let newEnd = newText.length;
+  while (oldEnd > from && newEnd > from && oldText[oldEnd - 1] === newText[newEnd - 1]) { oldEnd--; newEnd--; }
+
+  const changes = del.compose(ChangeSet.of({ from, to: oldEnd, insert: newText.slice(from, newEnd) }, oldText.length));
+  return { changes, movedLineStart: changes.apply(doc).line(movedAt + 1).from };
 }
 
 export function computeReorder(

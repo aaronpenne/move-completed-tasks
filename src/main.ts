@@ -6,7 +6,7 @@ import {
   DEFAULT_SETTINGS,
   MoveCompletedSettingTab,
 } from "./settings";
-import { computeReorder, partitionGroups, collectCompleted, buildMoveChanges, checkboxToggles } from "./reorder";
+import { computeReorder, partitionGroups, collectCompleted, buildMoveChanges, buildCollectChanges, checkboxToggles } from "./reorder";
 
 interface EditorWithCm extends Editor {
   cm: EditorView;
@@ -143,10 +143,17 @@ export default class MoveCompletedPlugin extends Plugin {
     if (this.fileOf(view) !== file || this.isNoteDisabled(view)) return;
 
     const doc = view.state.doc;
-    const move = computeReorder(doc.toJSON(), doc.lineAt(pos).number - 1, this.settings);
-    if (!move) return;
+    const line = doc.lineAt(pos).number - 1;
+    let built;
+    if (this.settings.autoMoveTarget === "completed-section") {
+      built = buildCollectChanges(doc, line, this.settings);
+    } else {
+      const move = computeReorder(doc.toJSON(), line, this.settings);
+      built = move && buildMoveChanges(doc, move);
+    }
+    if (!built) return;
 
-    const { changes, movedLineStart } = buildMoveChanges(doc, move);
+    const { changes, movedLineStart } = built;
     view.dispatch({
       changes,
       annotations: [reorderAnnotation.of(true)],

@@ -11,7 +11,7 @@ Yet another [Obsidian](https://obsidian.md) plugin that moves completed tasks to
 It does two things:
 
 1. When you check a task, it drops to the bottom of its list automatically. A highlight flashes so you can see where it went. Ctrl+Z to undo.
-2. Two commands let you sort or collect completed tasks across the whole document, if you have a page that's already messy. Both are bindable to hotkeys.
+2. Two commands let you sort or collect completed tasks across the whole document, if you have a page that's already messy: **Move all completed tasks down (scoped)** and **Collect all completed tasks to end of document**. Both are bindable to hotkeys.
 
 ## Install
 
@@ -26,6 +26,8 @@ It does two things:
 Check a task and it moves to the bottom of its group, subtasks and all. Subtasks stay with their parent; a nested checkbox never jumps out of its parent list.
 
 A "group" here means any unbroken run of checkboxes at the same indent level. Blank lines, headings, code fences, or non-checkbox content end a group. This matches what the plugin's settings UI calls a group.
+
+Prefer a done pile? Set **When a task is checked** to **Completed section** and a checked task moves under a `## Completed` heading instead (created at the end of the note if missing; the heading text is the **Completed heading** setting). Tasks already in that section stay put, and unchecking one doesn't move it back.
 
 ## Per-note opt-out
 
