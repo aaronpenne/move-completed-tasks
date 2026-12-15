@@ -1,6 +1,7 @@
 import { Editor, Notice, Plugin, TFile, editorInfoField } from "obsidian";
 import { Decoration, DecorationSet, EditorView, ViewUpdate } from "@codemirror/view";
 import { Annotation, ChangeSet, MapMode, StateEffect, StateField } from "@codemirror/state";
+import { isolateHistory } from "@codemirror/commands";
 import {
   MoveCompletedSettings,
   DEFAULT_SETTINGS,
@@ -156,7 +157,8 @@ export default class MoveCompletedPlugin extends Plugin {
     const { changes, movedLineStart } = built;
     view.dispatch({
       changes,
-      annotations: [reorderAnnotation.of(true)],
+      // Own undo step, so Ctrl+Z reverts only the move and leaves the task checked in place
+      annotations: [reorderAnnotation.of(true), isolateHistory.of("before")],
       effects: this.settings.highlightMove ? [highlightEffect.of(movedLineStart)] : [],
       scrollIntoView: false,
     });
