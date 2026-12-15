@@ -518,6 +518,30 @@ describe("isInsideFence", () => {
     expect(isInsideFence(lines, 3)).toBe(false);
     expect(isInsideFence(lines, 5)).toBe(true);
   });
+
+  it("~~~ inside a ``` block does not close it", () => {
+    const lines = ["```", "~~~", "- [x] still code", "```", "after"];
+    expect(isInsideFence(lines, 2)).toBe(true);
+    expect(isInsideFence(lines, 4)).toBe(false);
+  });
+
+  it("longer opener is not closed by a shorter fence", () => {
+    const lines = ["````", "```", "- [x] still code", "````", "after"];
+    expect(isInsideFence(lines, 2)).toBe(true);
+    expect(isInsideFence(lines, 4)).toBe(false);
+  });
+
+  it("fence with an info string does not close", () => {
+    const lines = ["```", "```js", "- [x] still code", "```", "after"];
+    expect(isInsideFence(lines, 2)).toBe(true);
+    expect(isInsideFence(lines, 4)).toBe(false);
+  });
+
+  it("partitionGroups and collectCompleted leave tasks in mismatched fences alone", () => {
+    const lines = ["```", "~~~", "- [x] code A", "- [ ] code B", "```"];
+    expect(partitionGroups(lines, DEFAULT_TEST_SETTINGS)).toEqual(lines);
+    expect(collectCompleted(lines, DEFAULT_TEST_SETTINGS)).toEqual(lines);
+  });
 });
 
 describe("partitionGroups", () => {
