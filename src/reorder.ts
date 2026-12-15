@@ -24,6 +24,7 @@ export const DEFAULT_EXCLUDED_CHARS = '?!*"lbiSIpcfkwud/<>';
 const CHECKBOX_RE = /^(\s*)([-*+]|\d+\.)\s+\[(.)\]\s/;
 const HEADING_RE = /^#{1,6}\s/;
 const FENCE_RE = /^(\s*)(```|~~~)/;
+const FENCE_OPEN_RE = /^\s*(`{3,}(?!.*`)|~{3,})/;
 const BLOCKQUOTE_RE = /^(\s*>)/;
 const NUMBER_RE = /^(\s*)(\d+)\./;
 
@@ -77,14 +78,20 @@ export function isCompleted(status: string, excludedChars: string): boolean {
   return true;
 }
 
+/**
+ * Fence state after `line`: the open fence marker, or null outside code.
+ * Per CommonMark, a fence closes only with the same char, at least as long, and no info string.
+ */
+function nextFence(line: string, open: string | null): string | null {
+  if (open === null) return line.match(FENCE_OPEN_RE)?.[1] ?? null;
+  const m = line.match(/^\s*(`+|~+)\s*$/);
+  return m && m[1][0] === open[0] && m[1].length >= open.length ? null : open;
+}
+
 export function isInsideFence(docLines: string[], lineIndex: number): boolean {
-  let insideFence = false;
-  for (let i = 0; i < lineIndex; i++) {
-    if (FENCE_RE.test(docLines[i])) {
-      insideFence = !insideFence;
-    }
-  }
-  return insideFence;
+  let fence: string | null = null;
+  for (let i = 0; i < lineIndex; i++) fence = nextFence(docLines[i], fence);
+  return fence !== null;
 }
 
 /** Number of leading lines that are YAML frontmatter (0 if none). */
@@ -179,11 +186,11 @@ function computeInsertionPoint(docLines: string[], group: SiblingEntry[], settin
 export function partitionGroups(lines: string[], settings: ReorderSettings): string[] {
   let i = frontmatterEnd(lines);
   const output = lines.slice(0, i);
-  let inFence = false;
+  let fence: string | null = null;
 
   while (i < lines.length) {
-    if (FENCE_RE.test(lines[i])) inFence = !inFence;
-    const parsed = inFence ? null : parseCheckbox(lines[i]);
+    fence = nextFence(lines[i], fence);
+    const parsed = fence ? null : parseCheckbox(lines[i]);
     if (!parsed) {
       output.push(lines[i]);
       i++;
@@ -248,12 +255,12 @@ function collect(lines: string[], settings: ReorderSettings, only?: number): { r
   let sectionAt = -1;
   let currentHeading: string | null = null;
   const levels: number[] = [];
-  let inFence = false;
+  let fence: string | null = null;
 
   for (; i < lines.length; i++) {
     const line = lines[i];
-    if (FENCE_RE.test(line)) inFence = !inFence;
-    const h = inFence ? null : parseHeading(line);
+    fence = nextFence(line, fence);
+    const h = fence ? null : parseHeading(line);
 
     if (h && section === null && h.text.toLowerCase() === name) {
       // The existing section runs to the next heading of the same or a higher level
@@ -271,7 +278,7 @@ function collect(lines: string[], settings: ReorderSettings, only?: number): { r
       levels.push(h.level);
     }
 
-    const parsed = inFence ? null : parseCheckbox(line);
+    const parsed = fence ? null : parseCheckbox(line);
     if (!parsed || (only !== undefined && i !== only) || !isCompleted(parsed.status, settings.excludedChars) ||
         (settings.skipSubtasksWithOpenParent && hasOpenParent(lines, i, settings.excludedChars))) {
       remaining.push(line);
