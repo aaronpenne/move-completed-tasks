@@ -123,14 +123,15 @@ export class MoveCompletedSettingTab extends PluginSettingTab {
     new Setting(containerEl)
       .setName("Completed heading")
       .setDesc(
-        "Name of the heading that checked tasks move under. The collect command uses it too."
+        "Name of the heading that checked tasks move under. The collect command uses it too. A new heading matches your note's section level; start with #s (like \"# Completed\") to always use that level."
       )
       .addText((text) =>
         text
           .setPlaceholder("Completed")
           .setValue(this.plugin.settings.completedHeading)
           .onChange(async (value) => {
-            this.plugin.settings.completedHeading = value.replace(/^#+\s*/, "").trim() || "Completed";
+            const m = value.trim().match(/^(#{1,6})?\s*(.*)$/) as RegExpMatchArray;
+            this.plugin.settings.completedHeading = m[2] ? (m[1] ? `${m[1]} ${m[2]}` : m[2]) : "Completed";
             await this.plugin.saveSettings();
           })
       );

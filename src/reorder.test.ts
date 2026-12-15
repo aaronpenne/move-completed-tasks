@@ -894,7 +894,7 @@ describe("sectionAwareCollection", () => {
       "### Deep section",
       "- [ ] pending",
       "",
-      "## Completed",
+      "### Completed",
       "",
       "#### Deep section",
       "- [x] done",
@@ -970,6 +970,42 @@ describe("review regressions", () => {
     const lines = ["---", "- [x] yaml", "- [ ] yaml", "---", "```", "- [x] code", "- [ ] code", "```", "- [ ] p"];
     expect(collectCompleted(lines, S)).toEqual(lines);
     expect(partitionGroups(lines, S)).toEqual(lines);
+  });
+
+  it("reuses an existing Completed heading at any level, case and closing #s aside", () => {
+    for (const h of ["# Completed", "## completed", "### Completed ###"]) {
+      expect(collectCompleted(["- [x] a", "- [ ] b", "", h, "- [x] old"], S)).toEqual([
+        "- [ ] b", "", h, "", "- [x] old", "- [x] a",
+      ]);
+    }
+  });
+
+  it("creates Completed at the note's top section level", () => {
+    const make = (lines: string[]) => collectCompleted(lines, S).find((l) => l.endsWith("Completed"));
+    expect(make(["# A", "- [x] a", "# B"])).toBe("# Completed");
+    expect(make(["# Title", "## A", "- [x] a"])).toBe("## Completed");
+    expect(make(["### A", "- [x] a", "#### B"])).toBe("### Completed");
+    expect(make(["- [x] a"])).toBe("## Completed");
+  });
+
+  it("a heading setting with #s pins the level and still matches other levels", () => {
+    const P = { ...S, completedHeading: "# Done" };
+    expect(collectCompleted(["## A", "- [x] a"], P)).toEqual(["## A", "", "# Done", "", "- [x] a"]);
+    expect(collectCompleted(["- [x] a", "", "### Done"], P)).toEqual(["", "### Done", "", "- [x] a"]);
+  });
+
+  it("ends the Completed section at the next heading of its level or higher", () => {
+    const lines = ["- [x] a", "", "# Completed", "- [x] old", "## Notes", "text", "# After"];
+    expect(collectCompleted(lines, S)).toEqual([
+      "", "# Completed", "", "- [x] old", "- [x] a", "## Notes", "text", "", "# After",
+    ]);
+  });
+
+  it("nests source headings one level under an H1 Completed", () => {
+    const SA = { ...S, sectionAwareCollection: true };
+    expect(collectCompleted(["# A", "- [x] a", "# B", "- [ ] b"], SA)).toEqual([
+      "# A", "# B", "- [ ] b", "", "# Completed", "", "## A", "- [x] a",
+    ]);
   });
 
   it("collectCompleted dedents collected subtasks", () => {

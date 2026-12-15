@@ -27,7 +27,7 @@ Check a task and it moves to the bottom of its list. Its subtasks go with it. A 
 
 A list is a run of checkboxes at the same indent. A blank line, heading, code block or plain text line ends it.
 
-Want a done pile instead? Turn on **Move to Completed section**. Checked tasks then move under a `## Completed` heading, which is added to the end of the note if it isn't there yet. Change the name with **Completed heading**. Tasks already in that section stay put, and unchecking one doesn't move it back.
+Want a done pile instead? Turn on **Move to Completed section**. Checked tasks then move under a Completed heading, which is added to the end of the note if it isn't there yet. A new heading matches your note's section level: `#` if your sections are H1, `##` if they're H2 under a title, and so on. To always use one level, put the `#`s in the setting, like `# Completed`. An existing Completed heading is used at whatever level it's at. Change the name with **Completed heading**. Tasks already in that section stay put, and unchecking one doesn't move it back.
 
 If you mark tasks with icons like `[?]` or `[!]`, those tasks stay put. **Ignored checkbox marks** sets which characters count as icons.
 

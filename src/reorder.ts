@@ -35,6 +35,16 @@ function withNumber(line: string, num: string): string {
   return line.replace(NUMBER_RE, `$1${num}.`);
 }
 
+/** ATX heading level and text (closing #s stripped), or null. */
+function parseHeading(line: string): { level: number; text: string } | null {
+  const m = line.match(/^(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/);
+  return m ? { level: m[1].length, text: m[2] } : null;
+}
+
+function headingLevel(line: string): number {
+  return parseHeading(line)?.level ?? 0;
+}
+
 export function parseCheckbox(line: string): { indent: string; status: string } | null {
   const m = line.match(CHECKBOX_RE);
   if (!m) return null;
@@ -224,33 +234,42 @@ export function collectCompleted(lines: string[], settings: ReorderSettings, onl
 
 /** `movedAt` is where the `only` block's first line lands in `result` (-1 when nothing moved). */
 function collect(lines: string[], settings: ReorderSettings, only?: number): { result: string[]; movedAt: number } {
-  const completedHeading = `## ${settings.completedHeading}`;
+  // "Done" matches the note's level; "# Done" pins the level for new sections
+  const [, pinned = "", rawName] = settings.completedHeading.match(/^(#{1,6})?\s*(.*)$/) as RegExpMatchArray;
+  const name = rawName.toLowerCase();
   let i = frontmatterEnd(lines);
   const remaining = lines.slice(0, i);
   const flat: string[] = [];
-  // Bumped source heading -> collected task lines (Map keeps first-seen order)
-  const sections = new Map<string, string[]>();
-  // Body of an existing Completed section, and where it sits in `remaining`
+  // Source heading line -> collected task lines (Map keeps first-seen order)
+  const sources = new Map<string, string[]>();
+  // Existing Completed heading line, its body, and where it sits in `remaining`
+  let sectionLine = "";
   let section: string[] | null = null;
   let sectionAt = -1;
   let currentHeading: string | null = null;
+  const levels: number[] = [];
   let inFence = false;
 
   for (; i < lines.length; i++) {
     const line = lines[i];
     if (FENCE_RE.test(line)) inFence = !inFence;
+    const h = inFence ? null : parseHeading(line);
 
-    if (!inFence && line.trimEnd() === completedHeading && section === null) {
-      // The existing section runs to the next H1/H2 heading
+    if (h && section === null && h.text.toLowerCase() === name) {
+      // The existing section runs to the next heading of the same or a higher level
       let end = i + 1;
-      while (end < lines.length && !/^#{1,2}\s/.test(lines[end])) end++;
+      while (end < lines.length && !(headingLevel(lines[end]) && headingLevel(lines[end]) <= h.level)) end++;
+      sectionLine = line;
       section = lines.slice(i + 1, end);
       sectionAt = remaining.length;
       i = end - 1;
       continue;
     }
 
-    if (!inFence && HEADING_RE.test(line)) currentHeading = line;
+    if (h) {
+      currentHeading = line;
+      levels.push(h.level);
+    }
 
     const parsed = inFence ? null : parseCheckbox(line);
     if (!parsed || (only !== undefined && i !== only) || !isCompleted(parsed.status, settings.excludedChars) ||
@@ -264,16 +283,27 @@ function collect(lines: string[], settings: ReorderSettings, only?: number): { r
     i = end;
 
     if (settings.sectionAwareCollection && currentHeading) {
-      // Bump one level, but never above H3 so it stays nested inside the H2 Completed section
-      const [, hashes, text] = currentHeading.match(/^(#+)\s+(.*)/) ?? [];
-      const key = `${"#".repeat(Math.min(6, Math.max(3, hashes.length + 1)))} ${text}`;
-      sections.set(key, [...(sections.get(key) ?? []), ...block]);
+      sources.set(currentHeading, [...(sources.get(currentHeading) ?? []), ...block]);
     } else {
       flat.push(...block);
     }
   }
 
-  if (flat.length === 0 && sections.size === 0) return { result: lines, movedAt: -1 };
+  if (flat.length === 0 && sources.size === 0) return { result: lines, movedAt: -1 };
+
+  // A new section sits at the note's top section level; a lone leading H1 is the title, not a section
+  const sectionLevels = levels[0] === 1 && levels.filter((l) => l === 1).length === 1 ? levels.slice(1) : levels;
+  const level = section ? headingLevel(sectionLine)
+    : pinned ? pinned.length : sectionLevels.length ? Math.min(...sectionLevels) : 2;
+  const completedHeading = section ? sectionLine : `${"#".repeat(level)} ${rawName}`;
+
+  // Bump source headings one level, but never above level + 1 so they stay nested inside Completed
+  const sections = new Map<string, string[]>();
+  for (const [heading, tasks] of sources) {
+    const h = parseHeading(heading) as { level: number; text: string };
+    const key = `${"#".repeat(Math.min(6, Math.max(level + 1, h.level + 1)))} ${h.text}`;
+    sections.set(key, [...(sections.get(key) ?? []), ...tasks]);
+  }
 
   const body = section ?? [];
   while (body.length > 0 && body[body.length - 1].trim() === "") body.pop();
