@@ -1,6 +1,6 @@
 {
   "name": "move-completed-tasks",
-  "version": "0.4.7",
+  "version": "0.4.8",
   "description": "Move checked tasks to the bottom of their list or into a Completed section",
   "main": "main.js",
   "scripts": {
