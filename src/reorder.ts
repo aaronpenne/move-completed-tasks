@@ -417,7 +417,7 @@ export function computeReorder(
     const order = group.map((g) => g.lineIndex);
     order.splice(to > from ? to : to + 1, 0, ...order.splice(from, 1));
     order.forEach((line, k) => {
-      const num = nums[k] as string;
+      const num = nums[k];
       if (num === listNumber(docLines[line])) return;
       if (line === completedLineIndex) lines[0] = withNumber(lines[0], num);
       else renumber.push({ line, num });

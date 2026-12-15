@@ -1,7 +1,7 @@
 # Move Completed Tasks
 
 [![GitHub release](https://img.shields.io/github/v/release/aaronpenne/move-completed-tasks?style=flat-square&logo=github)](https://github.com/aaronpenne/move-completed-tasks/releases/latest)
-![Obsidian](https://img.shields.io/badge/obsidian-1.5.0+-7c3aed?style=flat-square)
+![Obsidian](https://img.shields.io/badge/obsidian-1.13.0+-7c3aed?style=flat-square)
 ![License](https://img.shields.io/github/license/aaronpenne/move-completed-tasks?style=flat-square)
 
 Yet another [Obsidian](https://obsidian.md) plugin that moves completed tasks to the bottom of the list when you check them off. This one behaves like Apple Notes, Todoist, and Noteplan.
@@ -17,7 +17,7 @@ It does two things:
 
 **Community plugins:** Settings > Community plugins > Browse, search "Move Completed Tasks", Install, Enable. Or [install directly](https://obsidian.md/plugins?id=move-completed-tasks).
 
-**Manual:** Grab `move-completed-tasks.zip` from the [latest release](https://github.com/aaronpenne/move-completed-tasks/releases/latest), unzip into `<vault>/.obsidian/plugins/`, enable in Settings > Community plugins.
+**Manual:** Download `main.js`, `manifest.json` and `styles.css` from the [latest release](https://github.com/aaronpenne/move-completed-tasks/releases/latest) into `<vault>/.obsidian/plugins/move-completed-tasks/`, then enable in Settings > Community plugins.
 
 **[BRAT](https://github.com/TfTHacker/obsidian42-brat):** Add `aaronpenne/move-completed-tasks`.
 

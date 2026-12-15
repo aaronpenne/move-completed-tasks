@@ -40,9 +40,6 @@ jobs:
             exit 1
           fi
 
-      - name: Package zip
-        run: zip -j move-completed-tasks.zip main.js manifest.json styles.css
-
       - uses: softprops/action-gh-release@v3
         with:
           generate_release_notes: true
@@ -50,7 +47,6 @@ jobs:
             main.js
             manifest.json
             styles.css
-            move-completed-tasks.zip
 
       - name: Attest release assets
         uses: actions/attest@v4
