@@ -1,8 +1,8 @@
 {
   "id": "move-completed-tasks",
   "name": "Move Completed Tasks",
-  "version": "0.4.6",
-  "minAppVersion": "1.5.0",
+  "version": "0.4.7",
+  "minAppVersion": "1.13.0",
   "description": "Move checked tasks to the bottom of their list or into a Completed section.",
   "author": "Aaron Penne",
   "authorUrl": "https://github.com/aaronpenne",
